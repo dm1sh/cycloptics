@@ -2,10 +2,10 @@ package org.cycloptics.app.engine
 
 import android.graphics.Bitmap
 import android.graphics.RectF
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import ai.onnxruntime.TensorInfo
 import java.io.Closeable
 import java.nio.FloatBuffer
 import kotlin.math.max
@@ -111,7 +111,7 @@ class LayoutAnalyzer private constructor(
             // PP-DocLayoutV3 also emits int32 class ids and [N,200,200] masks.
             // Asking one of those for a float buffer throws, so check the type
             // before the shape.
-            if (tensor.info.type != TensorInfo.OnnxTensorType.ONNX_TENSOR_TYPE_FLOAT) continue
+            if (tensor.info.type != OnnxJavaType.FLOAT) continue
             val shape = tensor.info.shape
             if (shape.isEmpty()) continue
             val cols = shape.last()
