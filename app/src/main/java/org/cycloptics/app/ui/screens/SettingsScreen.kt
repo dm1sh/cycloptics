@@ -30,9 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.FilterChip
 import org.cycloptics.app.data.AppSettings
-import org.cycloptics.app.engine.LiteRtLmPolicy
 import kotlin.math.roundToInt
 
 @Composable
@@ -139,23 +137,6 @@ fun SettingsScreen(
             OutlinedButton(onClick = onSelfTest, modifier = Modifier.fillMaxWidth()) {
                 Text("Run throughput self-test")
             }
-
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text(
-                "LiteRT-LM recognizer",
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(
-                "Only used when a .litertlm bundle is selected in Models. Auto reads the " +
-                    "bundle's header: the int8 build runs on CPU, the fp16 build on GPU. " +
-                    "Force CPU if the GPU delegate fails to load on this device.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            ChoiceRow(
-                label = "Backend",
-                options = LiteRtLmPolicy.Preference.entries.map { it.name.lowercase().replaceFirstChar(Char::uppercase) },
-                selectedIndex = settings.liteRtBackend.ordinal,
-            ) { i -> onChange { it.copy(liteRtBackend = LiteRtLmPolicy.Preference.entries[i]) } }
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text(
@@ -312,30 +293,5 @@ private fun SwitchRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-/** A small mutually-exclusive choice, used where a switch would be ambiguous. */
-@Composable
-private fun ChoiceRow(
-    label: String,
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            options.forEachIndexed { i, option ->
-                FilterChip(
-                    selected = i == selectedIndex,
-                    onClick = { onSelect(i) },
-                    label = { Text(option) },
-                )
-            }
-        }
     }
 }

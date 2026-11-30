@@ -868,3 +868,86 @@ RAM / time per token" table now renders correctly. The badge table stays ragged
 because the model itself mis-segmented it (9 cells in row 1, 10 in row 2) — a model
 accuracy limit, not a conversion bug; the converter preserves every character and
 pads to a uniform width.
+
+## 17. The layout tab, and why the threshold needed a window
+
+The logs from `cycloptics-log-2.txt` show what the automatic threshold was doing
+unseen:
+
+```
+1457x2048 -> 7 regions, 3 usable
+  [doc_title:0.37, header:0.42, text:0.30, text:0.52, text:0.62, text:0.32, text:0.80]
+2424x1080 -> 8 regions, 7 usable
+  [text:0.41, text:0.40, content:0.54, text:0.38, text:0.39, text:0.35, text:0.38, text:0.47]
+```
+
+The first page lost its **document title at 0.37** and two body blocks, and nothing
+in the UI said so. The second cleared the threshold nowhere, so the relaxed rule
+kicked in and kept seven blocks of a phone screenshot. Both outcomes were invisible
+and neither was correctable.
+
+### What changed
+
+Detection now runs down to `DETECTION_FLOOR = 0.05`, far below the display
+threshold, and **every** rectangle is published to the UI with its probability.
+The default selection is byte-for-byte the old behaviour, so an untouched run
+reads exactly what it read before; the difference is that the rest is now visible
+and one tap away. `tests/layout_selection_check.kt` asserts the defaults reproduce
+both runs above (3 and 7), so the new window cannot quietly change the pipeline.
+
+`recognizePage` was split in two:
+
+* `analyzeLayout(page, index)` — detection plus default selection plus a preview.
+  Runs before any reading, so the queue is visible from the start.
+* `recognizeRegions(...)` — walks the queue, asking `RegionSelection.isEnabled(id)`
+  **at the moment it reaches a region**, not from a snapshot. Switching something
+  off therefore skips work that has not happened yet.
+
+The ViewModel, not the engine, now owns the assembled Markdown: it keeps
+`regionBlocks: id -> block` and rebuilds from the live selection. That is what makes
+a toggle remove text already read, and put it back **without reading the image
+again**. Two passes bound the catch-up for regions enabled after the first pass
+went by — bounded, so toggling cannot spin forever.
+
+A hand-edited Markdown is replaced by a toggle, because the Layout tab is the
+source of truth for what the document contains. The user is told rather than left
+to discover it.
+
+Previews are stored as JPEG bytes capped at 900 px, not bitmaps: a 30-page document
+would otherwise keep 30 page bitmaps alive for the whole run. The UI decodes only
+the page it shows, keyed on the array so it decodes once.
+
+### The rest of this change
+
+* **Share target.** `ACTION_SEND`, `ACTION_SEND_MULTIPLE`, `ACTION_VIEW` for images,
+  PDF and DjVu. DjVu is listed under five MIME types because senders disagree, and
+  the handler sniffs the header anyway (`%PDF`, `AT&T`) rather than trusting the
+  label. `application/octet-stream` is accepted for *open with* but deliberately
+  not for *share*, so the share sheet does not offer to open every unknown binary.
+  `singleTop` + `onNewIntent` so a second share does not stack a new task, and the
+  intent is only acted on when `savedInstanceState == null` so a rotation cannot
+  restart a run.
+* **Exit confirmation** on leaving the result page, from both the toolbar arrow and
+  the back gesture. The message adapts: running, unsaved edits, or recognised text.
+* **The pencil/eye button is gone.** It duplicated the tabs and could disagree with
+  them.
+* **Tab positions persist.** The three scroll states and the editor's
+  `TextFieldValue` are hoisted above the tab branches. A scroll state created
+  inside a branch dies when that branch leaves composition, which is exactly why
+  every tab switch used to jump to the top.
+* **Models screen** is now Layout model → divider → Recognizer model → LiteRT-LM →
+  *or* → llama.cpp (decoder + vision tower), with an "In use" badge on the active
+  engine. The fp16/GPU bundle is listed first and the int8 note no longer claims to
+  be "faster on CPU" — it is a smaller download, and on this device the GPU bundle
+  is the one that completes pages.
+* **Home** names the engine that will actually run. It previously printed GGUF
+  details even when a LiteRT-LM bundle was selected.
+* **The CPU/GPU setting is removed.** The bundle's header decides; a stored
+  preference from an older build is cleared so nothing invisible can force a
+  backend. The GPU→CPU retry on delegate failure stays.
+
+### Still open
+
+llama.cpp still times out at 60 s per region on the same page where LiteRT-LM
+finishes all seven in ~60 s total. §16 stands: the encoder's ~1 GFLOP/s is not
+matrix throughput (the self-test measures 17–31), and that gap is unexplained.

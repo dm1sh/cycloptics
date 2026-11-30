@@ -83,12 +83,14 @@ class OcrEngine(
             // so a replaced file cannot leave a stale backend decision behind.
             val info = LiteRtLmHeader.read(f)
             DiagLog.i(TAG, "bundle: ${info.describe()}")
-            onStatus("Loading recognizer (${LiteRtLmPolicy.resolve(info.variant, settings.liteRtBackend).label})…")
+            onStatus("Loading recognizer (${LiteRtLmPolicy.resolve(info.variant, LiteRtLmPolicy.Preference.AUTO).label})…")
             raiseWorkerPriority("liteRtLmOpen")
             vlm = LiteRtLmEngine.open(
                 modelPath = f.absolutePath,
                 variant = info.variant,
-                preference = settings.liteRtBackend,
+                // No user override: the bundle's own header decides. int8 is a
+                // CPU path, fp16 suits the GPU delegate.
+                preference = LiteRtLmPolicy.Preference.AUTO,
                 threads = settings.threads,
                 maxNumTokens = minOf(settings.contextSize, LITERT_MAX_KV),
                 maxOutputTokens = settings.maxNewTokens,
@@ -156,113 +158,169 @@ class OcrEngine(
         DiagLog.i(TAG, "priority[$where] tid=$tid $before -> ${Process.getThreadPriority(tid)}")
     }
 
-    suspend fun recognizePage(
+    /**
+     * Stage 1 for a page: detect every rectangle and decide the starting
+     * selection.
+     *
+     * Split out from recognition so the layout tab is populated before any
+     * reading starts, and so the user can change the queue while a run is in
+     * flight. Detections are collected down to [LayoutRules.DETECTION_FLOOR],
+     * far below the display threshold: a device run scored a doc_title at 0.37
+     * and silently dropped it, which is exactly what the tab is there to fix.
+     */
+    fun analyzeLayout(page: Bitmap, pageIndex: Int): LayoutPage {
+        val analyzer = layout ?: throw OcrException("Layout model is not loaded.")
+        val t0 = System.currentTimeMillis()
+        val detections = analyzer.analyze(page, LayoutRules.DETECTION_FLOOR)
+        val raw = detections.mapIndexed { i, r ->
+            LayoutCandidate(
+                id = regionId(pageIndex, i),
+                label = r.label,
+                score = r.score,
+                box = LayoutBox(r.box.left, r.box.top, r.box.right, r.box.bottom),
+                order = r.order,
+                enabled = false,
+            )
+        }
+        var candidates = LayoutRules.defaultSelection(
+            raw, settings.layoutThreshold, settings.dropPageFurniture,
+        )
+        if (candidates.isEmpty()) {
+            // Nothing detected at all. One synthetic whole-page region, listed
+            // in the tab like any other so the user can see it and disable it.
+            candidates = listOf(
+                LayoutCandidate(
+                    id = regionId(pageIndex, 0),
+                    label = LayoutRules.WHOLE_PAGE,
+                    score = 0f,
+                    box = LayoutBox(0f, 0f, page.width.toFloat(), page.height.toFloat()),
+                    order = 0,
+                    enabled = true,
+                ),
+            )
+        }
+        DiagLog.i(
+            TAG,
+            "layout: ${page.width}x${page.height} -> ${candidates.size} candidates, " +
+                "${candidates.count { it.enabled }} selected in ${System.currentTimeMillis() - t0}ms " +
+                "[${candidates.joinToString { "${it.label}:${"%.2f".format(it.score)}" }}]",
+        )
+        return LayoutPage(pageIndex, page.width, page.height, previewJpeg(page), candidates)
+    }
+
+    /**
+     * Stage 2: read the selected rectangles, reporting each block as it lands.
+     *
+     * The selection is consulted at the moment a region is reached, not captured
+     * up front, so switching a rectangle off skips work that has not happened
+     * yet. The ViewModel owns the assembled Markdown, so switching one off also
+     * removes text already read, and switching it back restores that text without
+     * reading the image again.
+     */
+    suspend fun recognizeRegions(
         page: Bitmap,
-        pageIndex: Int,
+        layoutPage: LayoutPage,
+        selection: RegionSelection,
         images: DocumentImages,
         onStatus: (String) -> Unit,
         onRegionProgress: (done: Int, total: Int) -> Unit,
-        /**
-         * Called with everything read on this page so far, after each region.
-         * Without it a cancel or a crash mid-page loses the regions that already
-         * succeeded, because the page is only assembled at the end.
-         */
-        onPartial: (String) -> Unit = {},
+        onRegionResult: (regionId: Int, block: String) -> Unit,
     ): PageOutcome {
         val started = System.currentTimeMillis()
         raiseWorkerPriority("recognizePage")
-        val analyzer = layout ?: throw OcrException("Layout model is not loaded.")
         val session = vlm ?: throw OcrException("Recognizer is not loaded.")
+        val candidates = layoutPage.candidates
+        val pageIndex = layoutPage.pageIndex
 
-        onStatus("Analysing layout…")
-        val tLayout = System.currentTimeMillis()
-        // Ask for a lower threshold than we display at, so a page whose regions
-        // are all faint still gets cropped instead of falling back to one huge
-        // whole-page encode.
-        val regions = analyzer.analyze(page, min(settings.layoutThreshold, RELAXED_THRESHOLD))
-        val strict = regions.filter {
-            it.score >= settings.layoutThreshold &&
-                !(settings.dropPageFurniture && it.label in FURNITURE)
-        }
-        val usable = strict.ifEmpty {
-            regions.filter { !(settings.dropPageFurniture && it.label in FURNITURE) }
-        }
-        DiagLog.i(TAG, "layout: ${page.width}x${page.height} -> ${regions.size} regions, " +
-            "${usable.size} usable in ${System.currentTimeMillis() - tLayout}ms " +
-            "[${regions.joinToString { "${it.label}:${"%.2f".format(it.score)}" }}]")
-
-        if (usable.isEmpty()) {
-            // A blank layout result usually means a photo of a single paragraph or
-            // a scan the detector did not like. Whole-page OCR is a sane fallback.
-            onStatus("No regions found — reading the whole page…")
-            // The whole page is the worst case for the vision encoder: cost grows
-            // with the square of the patch count. Cap it harder than a region crop.
-            val text = session.recognize(
-                prepareFallback(page), VlmBridge.Task.OCR, settings.maxNewTokens,
-            )
-            return PageOutcome(
-                markdown = normalizeMath(text).trim(),
-                regionCount = 0,
-                elapsedMs = System.currentTimeMillis() - started,
-                usedFallback = true,
-                failedRegions = 0,
-                firstFailure = null,
-            )
-        }
-
-        val parts = ArrayList<String>(usable.size)
         var figureIndex = 0
         var failures = 0
         var firstFailure: String? = null
-        usable.forEachIndexed { i, region ->
-            currentCoroutineContext().ensureActive()
-            onRegionProgress(i, usable.size)
-            onStatus("Reading ${region.label.replace('_', ' ')} (${i + 1}/${usable.size})")
+        val finished = HashSet<Int>()
 
-            if (region.label in IMAGE_LABELS) {
-                val crop = prepareCrop(page, region.box)
-                val key = DocumentImages.keyFor(pageIndex, figureIndex++)
-                images.put(key, crop)
-                if (crop !== page) crop.recycle()
-                parts += "![Figure]($key)"
-                return@forEachIndexed
-            }
+        // Two passes: the first walks the queue in reading order, the second
+        // picks up anything switched on after the first pass had gone by.
+        // Bounded at two so toggling cannot spin forever.
+        for (pass in 0..1) {
+            for (c in candidates) {
+                currentCoroutineContext().ensureActive()
+                if (c.id in finished) continue
+                if (!selection.isEnabled(c.id)) continue
 
-            val crop = prepareCrop(page, region.box)
-            val task = taskFor(region.label)
-            val tRegion = System.currentTimeMillis()
-            val budget = RegionBudget.maxTokens(region.label, settings.maxNewTokens)
-            DiagLog.i(TAG, "region ${i + 1}/${usable.size} ${region.label} " +
-                "box=${region.box.width().toInt()}x${region.box.height().toInt()} " +
-                "crop=${crop.width}x${crop.height} task=$task budget=$budget")
-            val raw = try {
-                session.recognize(crop, task, budget)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failures++
-                if (firstFailure == null) firstFailure = e.message ?: e.javaClass.simpleName
-                DiagLog.w(TAG, "region ${region.label} failed: ${e.message}")
-                ""
-            } finally {
-                if (crop !== page) crop.recycle()
+                val total = candidates.count { selection.isEnabled(it.id) }
+                onRegionProgress(finished.size, total)
+                onStatus("Reading ${c.label.replace('_', ' ')} (${finished.size + 1}/$total)")
+
+                val block = if (c.label in LayoutRules.IMAGE_LABELS) {
+                    val crop = prepareCrop(page, c.box.toRectF())
+                    val key = DocumentImages.keyFor(pageIndex, figureIndex++)
+                    images.put(key, crop)
+                    if (crop !== page) crop.recycle()
+                    "![Figure]($key)"
+                } else {
+                    val whole = c.label == LayoutRules.WHOLE_PAGE
+                    val crop = if (whole) prepareFallback(page) else prepareCrop(page, c.box.toRectF())
+                    val task = if (whole) VlmBridge.Task.OCR else taskFor(c.label)
+                    val budget = if (whole) {
+                        settings.maxNewTokens
+                    } else {
+                        RegionBudget.maxTokens(c.label, settings.maxNewTokens)
+                    }
+                    val tRegion = System.currentTimeMillis()
+                    DiagLog.i(
+                        TAG,
+                        "region ${c.id} ${c.label} score=${"%.2f".format(c.score)} " +
+                            "box=${c.box.width.toInt()}x${c.box.height.toInt()} " +
+                            "crop=${crop.width}x${crop.height} task=$task budget=$budget",
+                    )
+                    val raw = try {
+                        session.recognize(crop, task, budget)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failures++
+                        if (firstFailure == null) firstFailure = e.message ?: e.javaClass.simpleName
+                        DiagLog.w(TAG, "region ${c.label} failed: ${e.message}")
+                        ""
+                    } finally {
+                        if (crop !== page) crop.recycle()
+                    }
+                    DiagLog.i(
+                        TAG,
+                        "region ${c.id} done in ${System.currentTimeMillis() - tRegion}ms, " +
+                            "${raw.length} chars",
+                    )
+                    if (whole) normalizeMath(raw).trim() else render(c.label, raw)
+                }
+                finished += c.id
+                onRegionResult(c.id, block)
             }
-            DiagLog.i(TAG, "region ${i + 1} done in ${System.currentTimeMillis() - tRegion}ms, " +
-                "${raw.length} chars")
-            val block = render(region.label, raw)
-            if (block.isNotBlank()) parts += block
-            onPartial(parts.joinToString("\n\n").trim())
         }
-        onRegionProgress(usable.size, usable.size)
+        onRegionProgress(finished.size, finished.size)
 
         return PageOutcome(
-            markdown = parts.joinToString("\n\n").trim(),
-            regionCount = usable.size,
+            // Assembled by the ViewModel from the reported blocks, so that a
+            // toggle can rebuild it without another engine call.
+            markdown = "",
+            regionCount = finished.size,
             elapsedMs = System.currentTimeMillis() - started,
-            usedFallback = false,
+            usedFallback = candidates.any { it.label == LayoutRules.WHOLE_PAGE },
             failedRegions = failures,
             firstFailure = firstFailure,
         )
+    }
+
+    private fun regionId(pageIndex: Int, index: Int): Int = pageIndex * 10_000 + index
+
+    private fun LayoutBox.toRectF(): android.graphics.RectF =
+        android.graphics.RectF(left, top, right, bottom)
+
+    /** A small JPEG for the layout tab; see LayoutPage for why not a Bitmap. */
+    private fun previewJpeg(page: Bitmap): ByteArray {
+        val small = downscale(page, PREVIEW_MAX_EDGE)
+        val out = java.io.ByteArrayOutputStream(64 * 1024)
+        small.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        if (small !== page) small.recycle()
+        return out.toByteArray()
     }
 
     private fun taskFor(label: String): String = when (label) {
@@ -380,16 +438,16 @@ class OcrEngine(
         // Whole-page fallback only: ~3000 patches / ~760 merged tokens.
         private const val MAX_FALLBACK_EDGE = 1400
         private const val FALLBACK_MAX_PIXELS = 600_000L
-        private const val RELAXED_THRESHOLD = 0.3f
         private const val MIN_CROP_EDGE = 48
+        // Layout-tab preview. Small enough that a long document does not
+        // hold dozens of page bitmaps alive; see LayoutPage.
+        private const val PREVIEW_MAX_EDGE = 900
         // The published PaddleOCR-VL bundles carry a 4096-entry KV cache. Asking
         // for the llama.cpp default of 8192 allocates a cache the model cannot use.
         private const val LITERT_MAX_KV = 4096
         // Matches the native llama.cpp deadline so both engines fail the same way.
         private const val REGION_DEADLINE_MS = 60_000L
 
-        private val FURNITURE = setOf("header", "footer", "number", "content")
-        private val IMAGE_LABELS = setOf("image", "header_image", "footer_image", "vision_footnote")
 
         /** PaddleOCR-VL mixes \( \) / \[ \] with $ / $$; Markwon wants the latter. */
         fun normalizeMath(text: String): String = text

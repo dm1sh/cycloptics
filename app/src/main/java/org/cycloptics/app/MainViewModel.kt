@@ -1,6 +1,7 @@
 package org.cycloptics.app
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -18,7 +19,10 @@ import org.cycloptics.app.data.ModelSet
 import org.cycloptics.app.data.ModelStore
 import org.cycloptics.app.data.SettingsRepository
 import org.cycloptics.app.engine.DiagLog
+import org.cycloptics.app.engine.LayoutPage
+import org.cycloptics.app.engine.MarkdownAssembly
 import org.cycloptics.app.engine.OcrEngine
+import org.cycloptics.app.engine.RegionSelection
 import org.cycloptics.app.engine.VlmBridge
 import org.cycloptics.app.input.PageSource
 import org.cycloptics.app.input.PageSources
@@ -26,8 +30,12 @@ import org.cycloptics.app.markdown.DocumentImages
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class Screen { HOME, MODELS, RESULT, SETTINGS, ABOUT }
+
+/** Tabs on the result page. Layout comes first: it is the queue, not a report. */
+enum class ResultTab { LAYOUT, RENDERED, MARKDOWN }
 
 data class UiState(
     val screen: Screen = Screen.HOME,
@@ -39,20 +47,30 @@ data class UiState(
     val regionCount: Int = 0,
     val markdown: String = "",
     val images: DocumentImages = DocumentImages(),
-    val editMode: Boolean = false,
+    val tab: ResultTab = ResultTab.LAYOUT,
     val dirty: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
     val stats: String = "",
     val sourceName: String = "",
     val engineLoaded: Boolean = false,
+    /** One entry per page, in order, each holding every detected rectangle. */
+    val layoutPages: List<LayoutPage> = emptyList(),
+    /** Which page the layout tab is showing. */
+    val layoutPageIndex: Int = 0,
+    /** Region id -> queued for reading and included in the Markdown. */
+    val enabledRegions: Map<Int, Boolean> = emptyMap(),
+    /** Regions that have already been read, so the tab can show read vs queued. */
+    val readRegions: Set<Int> = emptySet(),
+    /** Leaving the result page asks first; see requestExit. */
+    val confirmExit: Boolean = false,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val settingsRepository = SettingsRepository(app)
     val modelStore = ModelStore(app)
-    val cachedModelBytes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val cachedModelBytes = MutableStateFlow(0L)
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -66,6 +84,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // still unwinding cannot overwrite the state of a newer run.
     private var runEpoch = 0
     private var pendingCameraUri: Uri? = null
+
+    /**
+     * Per-region Markdown, keyed by region id. Keeping the blocks rather than a
+     * finished string is what lets a toggle remove text that was already read and
+     * put it back without reading the image again.
+     */
+    private val regionBlocks = ConcurrentHashMap<Int, String>()
+
+    /** Total pages in the current run, for the page markers. */
+    private var runPageCount = 0
+
+    /**
+     * Read by the engine at the moment it reaches a region. Backed by the UI
+     * state so there is a single source of truth; StateFlow reads are safe from
+     * the worker thread.
+     */
+    private val selection = RegionSelection { id -> _ui.value.enabledRegions[id] ?: false }
 
     fun navigate(screen: Screen) { _ui.value = _ui.value.copy(screen = screen, error = null) }
 
@@ -142,6 +177,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         launchJob { PageSources.document(getApplication(), uri, label) }
     }
 
+    /**
+     * Entry point for ACTION_SEND / ACTION_VIEW.
+     *
+     * Dispatches on content, not on the MIME type the sending app supplied:
+     * DjVu in particular is often labelled application/octet-stream or nothing at
+     * all, and trusting that label would reject a file we can perfectly well read.
+     */
+    fun startShared(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size > 1) {
+            startImages(uris, "${uris.size} shared images")
+            return
+        }
+        val uri = uris[0]
+        val name = displayName(uri)
+        DiagLog.i("MainViewModel", "shared: $name type=${runCatching { getApplication<Application>().contentResolver.getType(uri) }.getOrNull()}")
+        if (looksLikeDocument(uri)) {
+            startDocument(uri)
+            return
+        }
+        if (looksLikeImage(uri)) {
+            startImages(listOf(uri), name)
+            return
+        }
+        // Unknown: hand it to the document path, which sniffs again and reports a
+        // clear "PDF and DjVu" error rather than a decoder stack trace.
+        startDocument(uri)
+    }
+
+    private fun header(uri: Uri, n: Int = 8): ByteArray {
+        val buf = ByteArray(n)
+        val read = runCatching {
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.read(buf) } ?: 0
+        }.getOrDefault(0)
+        return if (read > 0) buf.copyOf(read) else ByteArray(0)
+    }
+
+    private fun looksLikeDocument(uri: Uri): Boolean {
+        val h = header(uri, 5)
+        if (h.size < 4) return false
+        val magic = String(h, 0, 4, Charsets.US_ASCII)
+        return magic == "%PDF" || magic == "AT&T"
+    }
+
+    private fun looksLikeImage(uri: Uri): Boolean {
+        val resolver = getApplication<Application>().contentResolver
+        val type = runCatching { resolver.getType(uri) }.getOrNull()
+        if (type != null && type.startsWith("image/")) return true
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val ok = runCatching {
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        }.isSuccess
+        return ok && bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
     private fun displayName(uri: Uri): String {
         var name = uri.lastPathSegment ?: "document"
         runCatching {
@@ -155,16 +245,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun launchJob(makeSource: () -> PageSource) {
-        if (_ui.value.running) return
+        if (_ui.value.running) {
+            // A share arriving mid-run would otherwise be dropped in silence.
+            _ui.value = _ui.value.copy(
+                notice = "Already recognising a document. Cancel it first, or wait for it to finish.",
+            )
+            return
+        }
         val modelSet = models.value
         if (!modelSet.isComplete) {
             _ui.value = _ui.value.copy(
                 screen = Screen.MODELS,
-                notice = "Select all three model files before running OCR.",
+                notice = if (modelSet.usesLiteRtLm) {
+                    "Select the layout model and the LiteRT-LM bundle before running OCR."
+                } else {
+                    "Select the layout model and a recognizer before running OCR."
+                },
             )
             return
         }
 
+        regionBlocks.clear()
+        runPageCount = 0
         val images = DocumentImages()
         _ui.value = _ui.value.copy(
             screen = Screen.RESULT,
@@ -172,7 +274,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             status = "Preparing…",
             pageDone = 0, pageCount = 0, regionDone = 0, regionCount = 0,
             markdown = "", images = images,
-            editMode = false, dirty = false, error = null, stats = "",
+            tab = ResultTab.LAYOUT, dirty = false, error = null, stats = "",
+            layoutPages = emptyList(), layoutPageIndex = 0, enabledRegions = emptyMap(),
+            readRegions = emptySet(), confirmExit = false,
         )
 
         val epoch = ++runEpoch
@@ -183,6 +287,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 source = makeSource()
                 val total = source.pageCount
                 if (total <= 0) throw IllegalStateException("The document has no pages.")
+                runPageCount = total
                 _ui.value = _ui.value.copy(pageCount = total, sourceName = source.displayName)
 
                 val cfg = settings.value
@@ -190,31 +295,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 e.ensureLoaded { s -> _ui.value = _ui.value.copy(status = s) }
                 _ui.value = _ui.value.copy(engineLoaded = true)
 
-                val pages = ArrayList<String>(total)
                 var regionTotal = 0
                 var fallbacks = 0
                 var failedTotal = 0
                 var firstFailure: String? = null
                 for (p in 0 until total) {
-                    _ui.value = _ui.value.copy(pageDone = p, status = "Rendering page ${p + 1} of $total…")
+                    _ui.value = _ui.value.copy(
+                        pageDone = p,
+                        status = "Rendering page ${p + 1} of $total…",
+                        layoutPageIndex = p,
+                    )
                     val bitmap = source.render(p, cfg.maxPageEdge)
-                    val outcome = e.recognizePage(
+
+                    // Layout first, published before any reading, so the queue is
+                    // visible and editable from the outset.
+                    _ui.value = _ui.value.copy(status = "Analysing layout…")
+                    val lp = e.analyzeLayout(bitmap, p)
+                    _ui.value = _ui.value.copy(
+                        layoutPages = _ui.value.layoutPages + lp,
+                        enabledRegions = _ui.value.enabledRegions +
+                            lp.candidates.associate { it.id to it.enabled },
+                    )
+
+                    val outcome = e.recognizeRegions(
                         page = bitmap,
-                        pageIndex = p,
+                        layoutPage = lp,
+                        selection = selection,
                         images = images,
                         onStatus = { s -> _ui.value = _ui.value.copy(status = s) },
                         onRegionProgress = { done, count ->
                             _ui.value = _ui.value.copy(regionDone = done, regionCount = count)
                         },
-                        onPartial = { partial ->
+                        onRegionResult = { id, block ->
                             // Publish as we go: a cancel or a crash mid-page must
                             // not discard the regions that already succeeded.
-                            val soFar = if (total > 1) {
-                                pages + "<!-- page ${p + 1} -->\n\n$partial"
-                            } else {
-                                pages + partial
-                            }
-                            _ui.value = _ui.value.copy(markdown = soFar.joinToString("\n\n---\n\n"))
+                            regionBlocks[id] = block
+                            _ui.value = _ui.value.copy(readRegions = _ui.value.readRegions + id)
+                            rebuildMarkdown()
                         },
                     )
                     bitmap.recycle()
@@ -222,46 +339,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     failedTotal += outcome.failedRegions
                     if (firstFailure == null) firstFailure = outcome.firstFailure
                     if (outcome.usedFallback) fallbacks++
-                    pages += if (total > 1) {
-                        "<!-- page ${p + 1} -->\n\n${outcome.markdown}"
-                    } else {
-                        outcome.markdown
-                    }
-                    _ui.value = _ui.value.copy(
-                        pageDone = p + 1,
-                        markdown = pages.joinToString("\n\n---\n\n"),
-                    )
+                    _ui.value = _ui.value.copy(pageDone = p + 1)
+                    rebuildMarkdown()
                 }
 
                 val secs = (System.currentTimeMillis() - started) / 1000.0
                 if (epoch != runEpoch) return@launch
-                val produced = pages.joinToString("\n\n---\n\n").trim()
+                rebuildMarkdown()
+                val produced = _ui.value.markdown.trim()
                 // An empty document with no explanation is the worst outcome: the
                 // user cannot tell a failure from a blank page. Say what happened
                 // and where the evidence is.
+                val allOff = _ui.value.enabledRegions.isNotEmpty() &&
+                    _ui.value.enabledRegions.values.none { it }
                 val emptyReason = if (produced.isEmpty()) {
                     buildString {
                         append("Nothing was recognised. ")
-                        if (failedTotal > 0) {
-                            append("$failedTotal of $regionTotal regions failed")
-                            firstFailure?.let { append(": ").append(it) }
-                            append(". ")
-                        } else if (regionTotal == 0) {
-                            append("No text regions were found on the page. ")
-                        } else {
-                            append("Every region came back empty. ")
+                        when {
+                            allOff -> append(
+                                "Every region is switched off in the Layout tab. " +
+                                    "Switch some on to read them.",
+                            )
+                            failedTotal > 0 -> {
+                                append("$failedTotal of $regionTotal regions failed")
+                                firstFailure?.let { append(": ").append(it) }
+                                append(". ")
+                            }
+                            regionTotal == 0 -> append("No text regions were found on the page. ")
+                            else -> append("Every region came back empty. ")
                         }
-                        append("Save the diagnostic log from Settings and share it for analysis.")
+                        if (!allOff) {
+                            append("Save the diagnostic log from Settings and share it for analysis.")
+                        }
                     }
                 } else null
-                if (emptyReason != null) {
-                    DiagLog.w("MainViewModel", emptyReason)
-                }
+                if (emptyReason != null) DiagLog.w("MainViewModel", emptyReason)
                 _ui.value = _ui.value.copy(
                     running = false,
                     status = if (emptyReason != null) "Nothing recognised" else "Done",
                     error = emptyReason,
-                    markdown = pages.joinToString("\n\n---\n\n"),
                     stats = buildString {
                         append("$total page${if (total == 1) "" else "s"} · $regionTotal regions · ")
                         append(String.format(Locale.US, "%.1f s", secs))
@@ -297,6 +413,61 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Rebuilds the document from the per-region blocks and the live selection.
+     *
+     * A hand-edited Markdown is deliberately replaced by this: the Layout tab is
+     * the source of truth for what the document contains, so a toggle has to win.
+     * The user is told rather than left to discover it.
+     */
+    private fun rebuildMarkdown(notifyIfDirty: Boolean = false) {
+        val s = _ui.value
+        val text = MarkdownAssembly.document(
+            pages = s.layoutPages,
+            blocks = regionBlocks.toMap(),
+            enabled = s.enabledRegions,
+            multiPage = runPageCount > 1,
+        )
+        _ui.value = _ui.value.copy(
+            markdown = text,
+            dirty = false,
+            notice = if (notifyIfDirty && s.dirty) {
+                "Markdown rebuilt from the selected regions; manual edits were replaced."
+            } else {
+                s.notice
+            },
+        )
+    }
+
+    /** Queue or unqueue one rectangle, and include or drop its text. */
+    fun toggleRegion(id: Int) {
+        val current = _ui.value.enabledRegions[id] ?: return
+        _ui.value = _ui.value.copy(enabledRegions = _ui.value.enabledRegions + (id to !current))
+        rebuildMarkdown(notifyIfDirty = true)
+    }
+
+    /** Bulk selection on the page the layout tab is showing. */
+    fun setRegionsOnPage(pageIndex: Int, mode: SelectionMode) {
+        val page = _ui.value.layoutPages.getOrNull(pageIndex) ?: return
+        val threshold = settings.value.layoutThreshold
+        val next = _ui.value.enabledRegions.toMutableMap()
+        page.candidates.forEach { c ->
+            next[c.id] = when (mode) {
+                SelectionMode.ALL -> true
+                SelectionMode.NONE -> false
+                SelectionMode.ABOVE_THRESHOLD -> c.score >= threshold
+            }
+        }
+        _ui.value = _ui.value.copy(enabledRegions = next)
+        rebuildMarkdown(notifyIfDirty = true)
+    }
+
+    fun setLayoutPage(index: Int) {
+        if (index in _ui.value.layoutPages.indices) {
+            _ui.value = _ui.value.copy(layoutPageIndex = index)
+        }
+    }
+
     fun cancelRun() {
         if (!_ui.value.running) return
         // Signal the engine and update the UI straight away. The native call may
@@ -313,7 +484,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun setEditMode(on: Boolean) { _ui.value = _ui.value.copy(editMode = on) }
+    fun setTab(tab: ResultTab) { _ui.value = _ui.value.copy(tab = tab) }
+
+    /**
+     * Leaving the result page throws away the recognised document, so it asks
+     * first. Both the toolbar arrow and the system back gesture come through here.
+     */
+    fun requestExit() { _ui.value = _ui.value.copy(confirmExit = true) }
+
+    fun dismissExit() { _ui.value = _ui.value.copy(confirmExit = false) }
+
+    fun confirmExit() {
+        if (_ui.value.running) cancelRun()
+        _ui.value = _ui.value.copy(confirmExit = false)
+        navigate(Screen.HOME)
+    }
 
     fun updateMarkdown(text: String) {
         _ui.value = _ui.value.copy(markdown = text, dirty = true)
@@ -394,3 +579,5 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 }
+
+enum class SelectionMode { ALL, NONE, ABOVE_THRESHOLD }

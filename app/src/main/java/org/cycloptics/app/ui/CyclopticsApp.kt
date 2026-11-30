@@ -96,8 +96,13 @@ fun CyclopticsApp(vm: MainViewModel) {
     }
 
     BackHandler(enabled = state.screen != Screen.HOME) {
-        if (state.running) vm.cancelRun()
-        vm.navigate(if (state.screen == Screen.RESULT) Screen.HOME else Screen.HOME)
+        if (state.screen == Screen.RESULT) {
+            // Leaving the result page discards the document, so the gesture asks
+            // first. A second back while the dialog is up dismisses it.
+            if (state.confirmExit) vm.dismissExit() else vm.requestExit()
+        } else {
+            vm.navigate(Screen.HOME)
+        }
     }
 
     CyclopticsTheme(dynamicColor = settings.dynamicColor) {
@@ -146,14 +151,17 @@ fun CyclopticsApp(vm: MainViewModel) {
 
                         Screen.RESULT -> ResultScreen(
                             state = state,
-                            onBack = {
-                                if (state.running) vm.cancelRun()
-                                vm.navigate(Screen.HOME)
-                            },
+                            threshold = settings.layoutThreshold,
+                            onBack = vm::requestExit,
                             onSave = { saveFile.launch(vm.suggestedFileName()) },
                             onCancel = vm::cancelRun,
-                            onEditMode = vm::setEditMode,
+                            onTab = vm::setTab,
                             onTextChanged = vm::updateMarkdown,
+                            onToggleRegion = vm::toggleRegion,
+                            onSelectLayoutPage = vm::setLayoutPage,
+                            onBulkSelect = vm::setRegionsOnPage,
+                            onConfirmExit = vm::confirmExit,
+                            onDismissExit = vm::dismissExit,
                         )
 
                         Screen.SETTINGS -> SettingsScreen(

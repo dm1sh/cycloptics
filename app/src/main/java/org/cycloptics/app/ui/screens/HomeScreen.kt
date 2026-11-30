@@ -148,10 +148,23 @@ private fun ModelStatusCard(models: ModelSet, onModels: () -> Unit) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     if (ready) {
-                        listOfNotNull(models.text?.detail, models.mmproj?.detail)
-                            .joinToString("  ·  ")
+                        // Name the engine that will actually run. Showing the GGUF
+                        // details while a LiteRT-LM bundle was selected told the
+                        // user the wrong thing about their own setup.
+                        if (models.usesLiteRtLm) {
+                            "LiteRT-LM · " + (
+                                models.litertlm?.detail?.ifBlank { null }
+                                    ?: models.litertlm?.displayName
+                                    ?: "bundle"
+                                )
+                        } else {
+                            "llama.cpp · " + listOfNotNull(
+                                models.text?.detail,
+                                models.mmproj?.detail,
+                            ).joinToString("  ·  ")
+                        }
                     } else {
-                        "Download the three model files, then grant access to them."
+                        "Set up the layout model and one recognizer."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (ready) MaterialTheme.colorScheme.onSecondaryContainer

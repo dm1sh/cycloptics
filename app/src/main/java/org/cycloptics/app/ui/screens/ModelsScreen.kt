@@ -26,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -47,7 +48,7 @@ import java.util.Locale
 
 /**
  * Exactly where each file lives, so nobody has to go hunting. These are the
- * three files the pipeline is tested against; the sizes are from the repos.
+ * files the pipeline is tested against; the sizes are from the repos.
  */
 private data class ModelSource(
     val repo: String,
@@ -69,12 +70,12 @@ private val SOURCE_MMPROJ = ModelSource(
 )
 
 // One bundle carries decoder + vision tower + tokenizer, so either of these
-// replaces the GGUF pair above. Both go in the same slot.
-private val SOURCE_LM_INT8 = ModelSource(
-    "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6_decoder_int8.litertlm", "1.04 GB",
-)
+// replaces the GGUF pair. Both go in the same slot.
 private val SOURCE_LM_FP16 = ModelSource(
     "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6.litertlm", "1.39 GB",
+)
+private val SOURCE_LM_INT8 = ModelSource(
+    "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6_decoder_int8.litertlm", "1.04 GB",
 )
 
 private data class NamedSource(val label: String, val source: ModelSource)
@@ -115,26 +116,76 @@ fun ModelsScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                "Layout model plus either the two GGUF files (about 1.31 GB total) " +
-                    "or one LiteRT-LM bundle (1.17–1.52 GB total).",
-                style = MaterialTheme.typography.labelMedium,
-            )
 
+            // ---------------- Layout model ----------------
+            Text("Layout model", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Always required. Finds the rectangles on the page and their reading order.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             ModelSlotCard(
                 slot = ModelSlot.LAYOUT,
                 entry = models.layout,
-                hint = "Stage 1 · layout detection · ONNX",
+                hint = "Layout detection · ONNX",
                 sources = listOf(NamedSource("ONNX export", SOURCE_LAYOUT)),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.LAYOUT) },
                 onClear = { onClear(ModelSlot.LAYOUT) },
             )
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+            // ---------------- Recognizer model ----------------
+            Text("Recognizer model", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Reads the text inside each rectangle. Two interchangeable engines — set up " +
+                    "one of them, not both. If both are present, the LiteRT-LM bundle is used.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            EngineHeading(
+                title = "LiteRT-LM",
+                active = models.usesLiteRtLm,
+                subtitle = "One .litertlm bundle holds the decoder, vision tower and tokenizer. " +
+                    "Recommended: it is the engine that completes a page reliably.",
+            )
+            ModelSlotCard(
+                slot = ModelSlot.LITERTLM,
+                entry = models.litertlm,
+                hint = "Either bundle · CPU or GPU is decided by the file itself",
+                sources = listOf(
+                    NamedSource("fp16 · runs on GPU · recommended", SOURCE_LM_FP16),
+                    NamedSource("int8 · runs on CPU · smaller download", SOURCE_LM_INT8),
+                ),
+                onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onOpen = { url -> openUrl(context, url) },
+                onPick = { onPick(ModelSlot.LITERTLM) },
+                onClear = { onClear(ModelSlot.LITERTLM) },
+            )
+            Text(
+                "Cycloptics reads the bundle's header and picks the backend from it: the fp16 " +
+                    "build runs on the GPU, the int8 build on the CPU. There is nothing to " +
+                    "choose in Settings, and renaming the file does not confuse it. If the GPU " +
+                    "delegate cannot start, it falls back to CPU and says so.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OrDivider()
+
+            EngineHeading(
+                title = "llama.cpp",
+                active = !models.usesLiteRtLm && (models.text != null || models.mmproj != null),
+                subtitle = "The GGUF pair: a decoder plus a separate vision tower. Both files " +
+                    "are required.",
+            )
             ModelSlotCard(
                 slot = ModelSlot.VLM_TEXT,
                 entry = models.text,
-                hint = "Stage 2 · recognizer decoder · Q4_K_M (recommended)",
+                hint = "Recognizer decoder · Q4_K_M (recommended)",
                 sources = listOf(NamedSource("Q4_K_M", SOURCE_TEXT)),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
@@ -144,42 +195,14 @@ fun ModelsScreen(
             ModelSlotCard(
                 slot = ModelSlot.VLM_MMPROJ,
                 entry = models.mmproj,
-                hint = "Stage 2 · recognizer vision tower · F16",
+                hint = "Recognizer vision tower · F16",
                 sources = listOf(NamedSource("F16", SOURCE_MMPROJ)),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.VLM_MMPROJ) },
                 onClear = { onClear(ModelSlot.VLM_MMPROJ) },
             )
-
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text("LiteRT-LM recognizer", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "An alternative recognizer for the same model. One .litertlm bundle holds " +
-                    "the decoder, vision tower and tokenizer, so it replaces both GGUF files " +
-                    "above — you still need the layout model. Pick either bundle into the same " +
-                    "slot: Cycloptics reads its header and runs the int8 build on CPU and the " +
-                    "fp16 build on GPU. Renaming the file does not confuse it. Clearing this " +
-                    "slot falls back to the GGUF pair.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            ModelSlotCard(
-                slot = ModelSlot.LITERTLM,
-                entry = models.litertlm,
-                hint = "Stage 2 · either bundle · backend detected from the file",
-                sources = listOf(
-                    NamedSource("int8 · runs on CPU · smaller and faster on CPU", SOURCE_LM_INT8),
-                    NamedSource("fp16 · runs on GPU", SOURCE_LM_FP16),
-                ),
-                onCopy = { clipboard.setText(AnnotatedString(it)) },
-                onOpen = { url -> openUrl(context, url) },
-                onPick = { onPick(ModelSlot.LITERTLM) },
-                onClear = { onClear(ModelSlot.LITERTLM) },
-            )
-
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text("Choosing a decoder", style = MaterialTheme.typography.titleMedium)
+            Text("Choosing a llama.cpp decoder", style = MaterialTheme.typography.titleSmall)
             ProfileRow("Balanced", "Q4_K_M + mmproj F16", "≈ 1.31 GB total · 6 GB RAM")
             ProfileRow("Better", "Q5_K_M + mmproj F16", "≈ 1.35 GB total · 6 GB RAM")
             ProfileRow("Best", "Q6_K or Q8_0 + mmproj F16", "≈ 1.40–1.51 GB total · 8 GB RAM")
@@ -191,17 +214,66 @@ fun ModelsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text(
-                "The two engines read models from a file path, which a SAF grant does not " +
+                "Both engines read models from a file path, which a SAF grant does not " +
                     "provide. On first use Cycloptics therefore makes a working copy of each " +
-                    "file in its own cache — about 1.31 GB, prepared once and reused after that. " +
-                    "Your originals are never modified, and you can reclaim the space in " +
+                    "file in its own cache, prepared once and reused after that. Your originals " +
+                    "are never modified, and you can reclaim the space in " +
                     "Settings › Clear prepared copies.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+@Composable
+private fun EngineHeading(title: String, active: Boolean, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (active) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text(
+                        "In use",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+        }
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun OrDivider() {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(Modifier.weight(1f))
+        Text(
+            "  or  ",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        HorizontalDivider(Modifier.weight(1f))
     }
 }
 
