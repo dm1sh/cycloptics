@@ -49,6 +49,17 @@ jobs:
           test -f third_party/djvulibre/libdjvu/ddjvuapi.cpp
           git submodule status
 
+      # Host-only logic tests. These need no NDK and no device, and they guard
+      # the two failure modes that cost the most device time: a cancel/deadline
+      # that does not actually stop, and a teardown that frees memory it still
+      # holds a lock on (the SEGV_MTESERR tombstone in VlmBridge$Session.close).
+      - name: Run native logic tests
+        run: |
+          c++ -std=c++17 -O2 -o /tmp/eval_cb_test tests/eval_cb_test.cpp
+          /tmp/eval_cb_test
+          c++ -std=c++17 -O2 -o /tmp/free_under_lock_test tests/free_under_lock_test.cpp
+          /tmp/free_under_lock_test
+
   # ------------------------------------------------------------------ #
   # Decide what to build. The two variants are mutually exclusive:
   #   branch push / PR -> debug only

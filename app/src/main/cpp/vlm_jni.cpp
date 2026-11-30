@@ -768,11 +768,24 @@ JNIEXPORT void JNICALL
 Java_org_cycloptics_app_engine_VlmBridge_nativeFree(JNIEnv *, jclass, jlong handle) {
     auto * s = reinterpret_cast<Session *>(handle);
     if (!s) return;
-    std::lock_guard<std::mutex> lock(s->mu);
-    if (s->smpl)  llama_sampler_free(s->smpl);
-    if (s->mctx)  mtmd_free(s->mctx);
-    if (s->lctx)  llama_free(s->lctx);
-    if (s->model) llama_model_free(s->model);
+    // The lock must be released BEFORE the session is deleted. Holding a
+    // lock_guard across `delete s` means the guard's destructor unlocks a mutex
+    // that is already freed: under MTE the allocator retags the block on free, so
+    // that unlock is a tag mismatch and the process dies with SEGV_MTESERR
+    // inside pthread_mutex_unlock. That is exactly the tombstone from the device
+    // (VlmBridge$Session.close -> OcrEngine.close). Without MTE it usually
+    // survives by luck, which is why it only crashed sometimes.
+    {
+        std::lock_guard<std::mutex> lock(s->mu);
+        if (s->smpl)  llama_sampler_free(s->smpl);
+        if (s->mctx)  mtmd_free(s->mctx);
+        if (s->lctx)  llama_free(s->lctx);
+        if (s->model) llama_model_free(s->model);
+        s->smpl = nullptr;
+        s->mctx = nullptr;
+        s->lctx = nullptr;
+        s->model = nullptr;
+    }
     delete s;
 }
 
