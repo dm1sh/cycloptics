@@ -33,6 +33,7 @@ import org.cycloptics.app.ui.screens.HomeScreen
 import org.cycloptics.app.ui.screens.ModelsScreen
 import org.cycloptics.app.ui.screens.ResultScreen
 import org.cycloptics.app.ui.screens.SettingsScreen
+import org.cycloptics.app.ui.theme.CyclopticsTheme
 import java.io.File
 
 @Composable

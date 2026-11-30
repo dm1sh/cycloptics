@@ -91,7 +91,7 @@ object HtmlTable {
         var s = html.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), " ")
         s = tagRe.replace(s, "")
         s = unescape(s)
-        return s.replace('|', "\\|").replace(Regex("\\s+"), " ").trim()
+        return s.replace("|", "\\|").replace(Regex("\\s+"), " ").trim()
     }
 
     fun unescape(s: String): String = s

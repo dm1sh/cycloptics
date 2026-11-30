@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -80,7 +81,7 @@ fun MarkdownView(
                                 bitmap = bitmap.asImageBitmap(),
                                 contentDescription = block.alt.ifBlank { "Figure from the document" },
                                 modifier = Modifier.fillMaxWidth(),
-                                contentScale = ContentScale.FitWidth,
+                                contentScale = ContentScale.FillWidth,
                             )
                         }
                     } else {
@@ -99,8 +100,8 @@ fun MarkdownView(
                         modifier = Modifier.fillMaxWidth(),
                         factory = { ctx ->
                             TextView(ctx).apply {
-                                setTextColor(textColor)
-                                setLinkTextColor(linkColor)
+                                setTextColor(textColor.toArgb())
+                                setLinkTextColor(linkColor.toArgb())
                                 textSize = 16f
                                 setLineSpacing(0f, 1.25f)
                                 movementMethod = LinkMovementMethod.getInstance()
@@ -108,7 +109,7 @@ fun MarkdownView(
                             }
                         },
                         update = { view ->
-                            view.setTextColor(textColor)
+                            view.setTextColor(textColor.toArgb())
                             markwon.setMarkdown(view, block.body)
                         },
                     )

@@ -210,9 +210,10 @@ class LayoutAnalyzer private constructor(
          *   us hand a SAF document straight to ORT without copying 130 MB.
          */
         fun create(modelPath: String, threads: Int, useNnapi: Boolean): LayoutAnalyzer {
-            // Must happen before the first environment is created.
-            runCatching { OrtEnvironment.setTelemetry(false) }
             val env = OrtEnvironment.getEnvironment()
+            // Belt and braces: the app also has no INTERNET permission, so even
+            // if this were ignored nothing could be transmitted.
+            runCatching { env.setTelemetry(false) }
             val opts = OrtSession.SessionOptions().apply {
                 setIntraOpNumThreads(threads.coerceIn(1, 8))
                 setInterOpNumThreads(1)

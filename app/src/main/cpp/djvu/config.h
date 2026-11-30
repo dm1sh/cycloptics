@@ -12,6 +12,9 @@
 #endif
 #define VERSION "3.5.30"
 
+/* GException.h falls back to exception emulation unless this is set. */
+#define HAVE_EXCEPTIONS 1
+
 /* Namespaces and modern headers. */
 #define HAVE_NAMESPACES 1
 #define HAVE_STDINCLUDES 1
