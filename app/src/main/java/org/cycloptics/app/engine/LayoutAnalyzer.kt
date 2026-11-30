@@ -206,8 +206,9 @@ class LayoutAnalyzer private constructor(
         )
 
         /**
-         * @param modelPath a filesystem path; `/proc/self/fd/N` works, which lets
-         *   us hand a SAF document straight to ORT without copying 130 MB.
+         * @param modelPath a real filesystem path owned by the app. ORT opens it
+         *   with its own file API, so a SAF `/proc/self/fd/N` path fails with
+         *   EACCES; ModelFiles stages the pick into the cache first.
          */
         fun create(modelPath: String, threads: Int, useNnapi: Boolean): LayoutAnalyzer {
             val env = OrtEnvironment.getEnvironment()

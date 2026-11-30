@@ -4,13 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.cycloptics.app.data.AppSettings
+import org.cycloptics.app.data.ModelFiles
 import org.cycloptics.app.data.ModelSet
+import org.cycloptics.app.data.ModelSlot
 import org.cycloptics.app.markdown.DocumentImages
 import org.cycloptics.app.markdown.HtmlTable
 import java.io.Closeable
@@ -39,8 +40,6 @@ class OcrEngine(
 
     private var layout: LayoutAnalyzer? = null
     private var vlm: VlmBridge.Session? = null
-    private var textFd: ParcelFileDescriptor? = null
-    private var mmprojFd: ParcelFileDescriptor? = null
 
     val isLoaded: Boolean get() = layout != null && vlm != null
 
@@ -50,45 +49,55 @@ class OcrEngine(
         val textEntry = models.text ?: throw OcrException("No recognizer decoder selected.")
         val mmprojEntry = models.mmproj ?: throw OcrException("No vision tower (mmproj) selected.")
 
-        onStatus("Loading layout model…")
+        // The native loaders need real paths, so each pick is copied into our
+        // own cache once and reused after that. See ModelFiles for why a SAF
+        // descriptor cannot be handed to them directly.
         if (layout == null) {
-            // ORT reads the graph through a path; /proc/self/fd avoids copying 130 MB.
-            val fd = openFd(layoutEntry.uri)
-            try {
-                layout = LayoutAnalyzer.create("/proc/self/fd/${fd.fd}", settings.threads, settings.useNnapi)
-            } finally {
-                // ORT has finished reading the graph by the time createSession returns.
-                runCatching { fd.close() }
-            }
+            val f = stage(ModelSlot.LAYOUT, layoutEntry, "layout model", onStatus)
+            onStatus("Loading layout model…")
+            layout = LayoutAnalyzer.create(f.absolutePath, settings.threads, settings.useNnapi)
         }
 
-        onStatus("Loading recognizer (this can take a while)…")
         if (vlm == null) {
-            val t = openFd(textEntry.uri)
-            val m = openFd(mmprojEntry.uri)
-            try {
-                vlm = VlmBridge.open(
-                    text = t, mmproj = m,
-                    threads = settings.threads,
-                    contextSize = settings.contextSize,
-                    batchSize = settings.batchSize,
-                    imageMaxTokens = settings.imageMaxTokens,
-                )
-                // Keep the descriptors alive: llama.cpp mmaps them.
-                textFd = t
-                mmprojFd = m
-            } catch (e: Exception) {
-                runCatching { t.close() }
-                runCatching { m.close() }
-                throw e
-            }
+            val t = stage(ModelSlot.VLM_TEXT, textEntry, "recognizer decoder", onStatus)
+            val m = stage(ModelSlot.VLM_MMPROJ, mmprojEntry, "vision tower", onStatus)
+            onStatus("Loading recognizer (this can take a while)…")
+            vlm = VlmBridge.open(
+                textPath = t.absolutePath,
+                mmprojPath = m.absolutePath,
+                threads = settings.threads,
+                contextSize = settings.contextSize,
+                batchSize = settings.batchSize,
+                imageMaxTokens = settings.imageMaxTokens,
+            )
         }
         onStatus("Models ready")
     }
 
-    private fun openFd(uri: String): ParcelFileDescriptor =
-        context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")
-            ?: throw OcrException("Lost access to a model file. Re-select it in Models.")
+    /** Copies one model into the cache, reporting progress in whole percent. */
+    private suspend fun stage(
+        slot: ModelSlot,
+        entry: org.cycloptics.app.data.ModelEntry,
+        label: String,
+        onStatus: (String) -> Unit,
+    ): java.io.File {
+        val existing = ModelFiles.target(context, slot, entry)
+        if (existing.exists() && entry.sizeBytes > 0 && existing.length() == entry.sizeBytes) {
+            return existing
+        }
+        var lastPercent = -1
+        return ModelFiles.stage(context, slot, entry) { done, total ->
+            if (total > 0) {
+                val pct = (done * 100 / total).toInt()
+                if (pct != lastPercent) {
+                    lastPercent = pct
+                    onStatus("Preparing $label… $pct%")
+                }
+            } else {
+                onStatus("Preparing $label… ${done / (1024 * 1024)} MB")
+            }
+        }
+    }
 
     fun cancel() { vlm?.cancel() }
 
@@ -241,9 +250,7 @@ class OcrEngine(
     override fun close() {
         runCatching { vlm?.close() }
         runCatching { layout?.close() }
-        runCatching { textFd?.close() }
-        runCatching { mmprojFd?.close() }
-        vlm = null; layout = null; textFd = null; mmprojFd = null
+        vlm = null; layout = null
     }
 
     companion object {

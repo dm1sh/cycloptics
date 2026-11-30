@@ -1,7 +1,6 @@
 package org.cycloptics.app.engine
 
 import android.graphics.Bitmap
-import android.os.ParcelFileDescriptor
 import java.io.Closeable
 
 /**
@@ -20,8 +19,8 @@ object VlmBridge {
     external fun nativeVersion(): String
     external fun nativeLastError(): String
     external fun nativeCreate(
-        textFd: Int,
-        mmprojFd: Int,
+        textPath: String,
+        mmprojPath: String,
         threads: Int,
         nCtx: Int,
         nBatch: Int,
@@ -89,19 +88,18 @@ object VlmBridge {
     }
 
     /**
-     * Opens both GGUF files through SAF file descriptors. The descriptors must
-     * stay open for the lifetime of the session because llama.cpp mmaps
-     * `/proc/self/fd/<n>`; closing them early unmaps the weights.
+     * Opens both GGUF files from paths we own (see ModelFiles). llama.cpp mmaps
+     * them, so the files must stay in place for the lifetime of the session.
      */
     fun open(
-        text: ParcelFileDescriptor,
-        mmproj: ParcelFileDescriptor,
+        textPath: String,
+        mmprojPath: String,
         threads: Int,
         contextSize: Int,
         batchSize: Int,
         imageMaxTokens: Int,
     ): Session {
-        val h = nativeCreate(text.fd, mmproj.fd, threads, contextSize, batchSize, imageMaxTokens)
+        val h = nativeCreate(textPath, mmprojPath, threads, contextSize, batchSize, imageMaxTokens)
         if (h == 0L) throw VlmException(nativeLastError().ifBlank { "Could not load the model" })
         return Session(h)
     }

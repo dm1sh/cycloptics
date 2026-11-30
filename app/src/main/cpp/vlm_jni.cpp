@@ -4,9 +4,10 @@
 // llama_context. Regions of a page are recognised one after another, clearing
 // the KV cache between them, so model load is paid once per document.
 //
-// Model files arrive from the Storage Access Framework as file descriptors.
-// We never copy a ~1 GB GGUF into app storage: /proc/self/fd/<n> is a perfectly
-// good path for llama.cpp's mmap loader.
+// Model paths come from ModelFiles, which copies each SAF pick into app storage
+// once. A SAF descriptor cannot be passed as /proc/self/fd/<n>: that symlink
+// resolves to the underlying file and open() re-checks permissions on the real
+// inode, which the grant does not give us (EACCES).
 
 #include <jni.h>
 #include <android/log.h>
@@ -32,10 +33,6 @@ thread_local std::string g_last_error;
 void set_error(const std::string & msg) {
     g_last_error = msg;
     LOGE("%s", msg.c_str());
-}
-
-std::string fd_path(int fd) {
-    return "/proc/self/fd/" + std::to_string(fd);
 }
 
 struct Session {
@@ -91,7 +88,7 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeLastError(JNIEnv * env, jclass) {
 JNIEXPORT jlong JNICALL
 Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
         JNIEnv * env, jclass,
-        jint text_fd, jint mmproj_fd,
+        jstring text_path_, jstring mmproj_path_,
         jint threads, jint n_ctx, jint n_batch, jint image_max_tokens) {
 
     g_last_error.clear();
@@ -105,7 +102,7 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
     // pressure, which is what keeps a 1.2 GB model alive on a 6 GB phone.
     mp.load_mode    = LLAMA_LOAD_MODE_MMAP;
 
-    const std::string text_path = fd_path(text_fd);
+    const std::string text_path = jstr(env, text_path_);
     s->model = llama_model_load_from_file(text_path.c_str(), mp);
     if (!s->model) {
         set_error("Could not load the decoder GGUF. Check that the file is a "
@@ -140,7 +137,7 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
     mcp.media_marker   = mtmd_default_marker();
     if (image_max_tokens > 0) mcp.image_max_tokens = image_max_tokens;
 
-    const std::string mmproj_path = fd_path(mmproj_fd);
+    const std::string mmproj_path = jstr(env, mmproj_path_);
     s->mctx = mtmd_init_from_file(mmproj_path.c_str(), s->model, mcp);
     if (!s->mctx) {
         set_error("Could not load the vision tower (mmproj). PaddleOCR-VL needs "

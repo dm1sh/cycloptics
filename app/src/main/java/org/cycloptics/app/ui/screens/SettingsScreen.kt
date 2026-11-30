@@ -19,6 +19,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -38,6 +39,8 @@ fun SettingsScreen(
     engineLoaded: Boolean,
     onChange: ((AppSettings) -> AppSettings) -> Unit,
     onUnload: () -> Unit,
+    cachedBytes: Long,
+    onClearCached: () -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -153,6 +156,24 @@ fun SettingsScreen(
                 help = "Follow your wallpaper palette on Android 12 and newer.",
                 checked = settings.dynamicColor,
             ) { v -> onChange { it.copy(dynamicColor = v) } }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            SectionTitle("Storage")
+            Text(
+                "Cycloptics keeps a working copy of each model in its cache because the " +
+                    "engines need a real file path. Clearing it frees space; the copies are " +
+                    "prepared again the next time you run OCR. Your original files are untouched.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                if (cachedBytes > 0) "Prepared copies: ${cachedBytes / (1024 * 1024)} MB"
+                else "No prepared copies.",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            OutlinedButton(onClick = onClearCached, enabled = cachedBytes > 0) {
+                Text("Clear prepared copies")
+            }
 
             Spacer(Modifier.height(28.dp))
         }

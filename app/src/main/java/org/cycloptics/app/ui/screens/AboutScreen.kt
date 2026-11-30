@@ -69,7 +69,9 @@ fun AboutScreen(onBack: () -> Unit) {
                 "The app declares no INTERNET permission, no camera permission and no storage " +
                     "permission. Images come from the system photo picker, photographs from your " +
                     "camera app, and models from files you grant through the Storage Access " +
-                    "Framework. Nothing is uploaded, and there is no analytics or telemetry.",
+                    "Framework. Nothing is uploaded, and there is no analytics or telemetry. " +
+                    "The only writes are the working copies of the models the engines need, " +
+                    "kept in the app's own cache and clearable in Settings.",
                 style = MaterialTheme.typography.bodyMedium,
             )
 

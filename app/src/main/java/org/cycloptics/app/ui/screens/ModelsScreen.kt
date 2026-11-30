@@ -17,7 +17,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,22 +27,46 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import org.cycloptics.app.data.ModelEntry
 import org.cycloptics.app.data.ModelSet
 import org.cycloptics.app.data.ModelSlot
 import java.util.Locale
 
-private const val REPO_OFFICIAL = "PaddlePaddle/PaddleOCR-VL-1.6-GGUF"
-private const val REPO_QUANTS = "moonbox-dev/PaddleOCR-VL-1.6-GGUF"
-private const val REPO_LAYOUT = "PaddlePaddle/PP-DocLayoutV3_onnx"
+/**
+ * Exactly where each file lives, so nobody has to go hunting. These are the
+ * three files the pipeline is tested against; the sizes are from the repos.
+ */
+private data class ModelSource(
+    val repo: String,
+    val file: String,
+    val approx: String,
+) {
+    val pageUrl: String get() = "https://huggingface.co/$repo/blob/main/$file"
+    val directUrl: String get() = "https://huggingface.co/$repo/resolve/main/$file?download=true"
+}
+
+private val SOURCE_LAYOUT = ModelSource(
+    "PaddlePaddle/PP-DocLayoutV3_onnx", "inference.onnx", "130 MB",
+)
+private val SOURCE_TEXT = ModelSource(
+    "moonbox-dev/PaddleOCR-VL-1.6-GGUF", "paddleocr-vl-1-6-Q4_K_M.gguf", "300 MB",
+)
+private val SOURCE_MMPROJ = ModelSource(
+    "PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf", "882 MB",
+)
 
 @Composable
 fun ModelsScreen(
@@ -53,6 +76,7 @@ fun ModelsScreen(
     onBack: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Scaffold(
         topBar = {
             TopAppBar(
@@ -74,50 +98,67 @@ fun ModelsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "Cycloptics does not download anything. Fetch these three files yourself " +
-                    "(browser, download manager, or copy them over USB), then grant access below. " +
-                    "The grant is remembered across restarts.",
+                "Cycloptics has no network access, so it cannot fetch these for you. " +
+                    "Open each page below in your browser, download the file, then grant " +
+                    "access here. The grant is remembered across restarts.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "All three files together are about 1.31 GB.",
+                style = MaterialTheme.typography.labelMedium,
             )
 
             ModelSlotCard(
                 slot = ModelSlot.LAYOUT,
                 entry = models.layout,
-                hint = "Stage 1 · ONNX · about 130 MB",
-                source = REPO_LAYOUT,
+                hint = "Stage 1 · layout detection · ONNX",
+                source = SOURCE_LAYOUT,
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.LAYOUT) },
                 onClear = { onClear(ModelSlot.LAYOUT) },
             )
             ModelSlotCard(
                 slot = ModelSlot.VLM_TEXT,
                 entry = models.text,
-                hint = "Stage 2 decoder · Q4_K_M ≈ 300 MB (recommended)",
-                source = REPO_QUANTS,
+                hint = "Stage 2 · recognizer decoder · Q4_K_M (recommended)",
+                source = SOURCE_TEXT,
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.VLM_TEXT) },
                 onClear = { onClear(ModelSlot.VLM_TEXT) },
             )
             ModelSlotCard(
                 slot = ModelSlot.VLM_MMPROJ,
                 entry = models.mmproj,
-                hint = "Stage 2 vision tower · F16 ≈ 880 MB, or Q8_0 for the compact profile",
-                source = REPO_OFFICIAL,
+                hint = "Stage 2 · recognizer vision tower · F16",
+                source = SOURCE_MMPROJ,
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.VLM_MMPROJ) },
                 onClear = { onClear(ModelSlot.VLM_MMPROJ) },
             )
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Text("Profiles", style = MaterialTheme.typography.titleMedium)
-            ProfileRow("Balanced", "Q4_K_M + mmproj F16", "≈ 1.18 GB · 6 GB RAM")
-            ProfileRow("Compact", "Q4_K_M + mmproj Q8_0", "≈ 0.77 GB · 4 GB RAM")
-            ProfileRow("Quality", "Q6_K + mmproj F16", "≈ 1.27 GB · 8 GB RAM")
+            Text("Choosing a decoder", style = MaterialTheme.typography.titleMedium)
+            ProfileRow("Balanced", "Q4_K_M + mmproj F16", "≈ 1.31 GB total · 6 GB RAM")
+            ProfileRow("Better", "Q5_K_M + mmproj F16", "≈ 1.35 GB total · 6 GB RAM")
+            ProfileRow("Best", "Q6_K or Q8_0 + mmproj F16", "≈ 1.40–1.51 GB total · 8 GB RAM")
             Text(
-                "Keep the vision tower at F16 when you can: it reads raw pixels, and it is " +
-                    "the part that small text, formulas and CJK depend on. The decoder tolerates " +
-                    "4-bit far better than the encoder does.",
+                "Totals include the 130 MB layout model. The vision tower is only published " +
+                    "at F16, so it cannot be shrunk — and it should not be: it reads raw pixels, " +
+                    "and it is what small text, formulas and CJK depend on. The decoder tolerates " +
+                    "4-bit far better than the vision tower does, so save space there.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "The two engines read models from a file path, which a SAF grant does not " +
+                    "provide. On first use Cycloptics therefore makes a working copy of each " +
+                    "file in its own cache — about 1.31 GB, prepared once and reused after that. " +
+                    "Your originals are never modified, and you can reclaim the space in " +
+                    "Settings › Clear prepared copies.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -146,8 +187,9 @@ private fun ModelSlotCard(
     slot: ModelSlot,
     entry: ModelEntry?,
     hint: String,
-    source: String,
+    source: ModelSource,
     onCopy: (String) -> Unit,
+    onOpen: (String) -> Unit,
     onPick: () -> Unit,
     onClear: () -> Unit,
 ) {
@@ -159,16 +201,36 @@ private fun ModelSlotCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AssistChip(
-                    onClick = { onCopy(source) },
-                    label = {
-                        Text(source, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
-                    },
-                    trailingIcon = {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy repository id", modifier = Modifier.height(16.dp))
-                    },
+            Column {
+                Text(
+                    source.repo,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(
+                    source.file,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Text(
+                    "about ${source.approx}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(onClick = { onOpen(source.pageUrl) }) { Text("Download page") }
+                TextButton(onClick = { onCopy(source.directUrl) }) {
+                    Icon(
+                        Icons.Filled.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.height(16.dp),
+                    )
+                    Text("  Copy link")
+                }
             }
             if (entry != null) {
                 Text(entry.displayName, style = MaterialTheme.typography.bodyMedium)
@@ -205,4 +267,18 @@ private fun formatSize(bytes: Long): String = when {
     bytes >= 1L shl 20 -> String.format(Locale.US, "%.1f MB", bytes.toDouble() / (1L shl 20))
     bytes >= 1L shl 10 -> String.format(Locale.US, "%.0f kB", bytes.toDouble() / (1L shl 10))
     else -> "$bytes B"
+}
+
+/**
+ * Hands the URL to the user's browser. This needs no INTERNET permission of our
+ * own: the browser is a separate app that already has it.
+ */
+private fun openUrl(context: android.content.Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // No browser installed; the Copy link button still works.
+    }
 }

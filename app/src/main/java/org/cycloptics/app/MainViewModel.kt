@@ -50,6 +50,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val settingsRepository = SettingsRepository(app)
     val modelStore = ModelStore(app)
+    val cachedModelBytes = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -82,6 +83,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         engine?.close()
         engine = null
         _ui.value = _ui.value.copy(engineLoaded = false)
+    }
+
+    /**
+     * Drops the working copies of the models. The engine has to go first: it
+     * holds mmap'd handles into those files.
+     */
+    fun clearPreparedModels() {
+        releaseEngine()
+        val freed = org.cycloptics.app.data.ModelFiles.clear(getApplication())
+        cachedModelBytes.value = 0L
+        _ui.value = _ui.value.copy(
+            notice = if (freed > 0) "Freed ${freed / (1024 * 1024)} MB of prepared model copies."
+                     else "Nothing to clear.",
+        )
+    }
+
+    fun refreshCachedModelBytes() {
+        cachedModelBytes.value = org.cycloptics.app.data.ModelFiles.cachedBytes(getApplication())
     }
 
     fun pickCameraUri(uri: Uri) { pendingCameraUri = uri }

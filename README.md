@@ -54,16 +54,27 @@ analytics, no ads.
 ## Requirements
 
 * arm64-v8a device, Android 8.0 (API 26) or newer.
-* ~1.2 GB of model files for the balanced profile, ~0.8 GB for the compact one.
-* 6 GB RAM recommended; 4 GB works with the compact profile.
+* ~1.31 GB of model files for the balanced profile.
+* Another ~1.31 GB free for the app's working copies of those files (see
+  [docs/MODELS.md](docs/MODELS.md#working-copies-why-the-app-needs-131-gb-of-free-space));
+  reclaimable in Settings.
+* 6 GB RAM recommended.
 * Patience: recognition is CPU-bound and runs region by region. The app shows
   live progress and real timings, and keeps the screen awake while working.
 
 ## Getting started
 
 1. Install the APK (from Releases, or F-Droid once accepted).
-2. Download the three model files — see **[docs/MODELS.md](docs/MODELS.md)** for
-   exact filenames, sizes and links.
+2. Download the three model files. The **Models** screen has a *Download page*
+   button for each, or use these directly:
+
+   | Slot | File | Size |
+   | --- | --- | --- |
+   | Layout | [`inference.onnx`](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/blob/main/inference.onnx) | 130.5 MB |
+   | Decoder | [`paddleocr-vl-1-6-Q4_K_M.gguf`](https://huggingface.co/moonbox-dev/PaddleOCR-VL-1.6-GGUF/blob/main/paddleocr-vl-1-6-Q4_K_M.gguf) | 300.2 MB |
+   | Vision tower | [`PaddleOCR-VL-1.6-GGUF-mmproj.gguf`](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF/blob/main/PaddleOCR-VL-1.6-GGUF-mmproj.gguf) | 881.8 MB |
+
+   More detail, alternatives and troubleshooting: **[docs/MODELS.md](docs/MODELS.md)**.
 3. Open **Models** and grant access to each file. The app probes the GGUF headers
    and warns you if you put the vision tower in the decoder slot.
 4. Pick an input on the home screen.
@@ -94,10 +105,14 @@ Vulkan is off by default; `-Pcycloptics.vulkan=ON` enables ggml's Vulkan backend
 
 ## Continuous integration
 
-`.github/workflows/build.yml` runs a compliance gate and then builds **debug and
-release** APKs, both signed with the project key held in repository secrets, and
-publishes them as artifacts. Tagging `v*` creates a GitHub release. See
-**[docs/SIGNING.md](docs/SIGNING.md)**.
+`.github/workflows/build.yml` runs a compliance gate, then builds APKs signed
+with the project key held in repository secrets:
+
+* **branch push / pull request** → debug APK only;
+* **`v*` tag push** → debug *and* release APKs, published as a GitHub release.
+
+A release APK is a published artefact, so it is never produced for an ordinary
+push. See **[docs/SIGNING.md](docs/SIGNING.md)**.
 
 ## F-Droid
 

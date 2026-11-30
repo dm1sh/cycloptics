@@ -50,17 +50,39 @@ jobs:
           git submodule status
 
   # ------------------------------------------------------------------ #
-  # Debug and release APKs, both signed with the repository key.
+  # Decide what to build. A release APK is a published artefact, so it is
+  # only ever produced for a version tag -- never for a branch push or a
+  # pull request. Everything else gets the debug APK.
+  # ------------------------------------------------------------------ #
+  plan:
+    name: Plan variants
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      variants: ${{ steps.pick.outputs.variants }}
+    steps:
+      - id: pick
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo 'variants=["debug","release"]' >> "$GITHUB_OUTPUT"
+            echo "Tag push: building debug and release."
+          else
+            echo 'variants=["debug"]' >> "$GITHUB_OUTPUT"
+            echo "Non-tag push: building debug only."
+          fi
+
+  # ------------------------------------------------------------------ #
+  # APKs, signed with the repository key.
   # ------------------------------------------------------------------ #
   build:
     name: APK (${{ matrix.variant }})
-    needs: compliance
+    needs: [compliance, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        variant: [debug, release]
+        variant: ${{ fromJson(needs.plan.outputs.variants) }}
     steps:
       - name: Free disk space
         run: |

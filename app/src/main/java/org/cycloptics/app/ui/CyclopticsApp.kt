@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -43,6 +44,8 @@ fun CyclopticsApp(vm: MainViewModel) {
     val models by vm.models.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val cachedBytes by vm.cachedModelBytes.collectAsStateWithLifecycle()
+    LaunchedEffect(state.screen) { vm.refreshCachedModelBytes() }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var pendingSlot by remember { mutableStateOf<ModelSlot?>(null) }
@@ -95,7 +98,15 @@ fun CyclopticsApp(vm: MainViewModel) {
 
     CyclopticsTheme(dynamicColor = settings.dynamicColor) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+            // Every screen owns a Scaffold with a TopAppBar, and a Material 3
+            // TopAppBar already applies the status-bar inset. Leaving this outer
+            // Scaffold on its default contentWindowInsets applied the same inset
+            // a second time, which showed up as a blank band above the app bar.
+            // This one only hosts the snackbar, so it contributes no insets.
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbar) },
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            ) { padding ->
                 Box(Modifier.fillMaxSize().padding(padding)) {
                     when (state.screen) {
                         Screen.HOME -> HomeScreen(
@@ -146,6 +157,8 @@ fun CyclopticsApp(vm: MainViewModel) {
                             engineLoaded = state.engineLoaded,
                             onChange = vm::updateSettings,
                             onUnload = vm::releaseEngine,
+                            cachedBytes = cachedBytes,
+                            onClearCached = vm::clearPreparedModels,
                             onBack = { vm.navigate(Screen.HOME) },
                         )
 

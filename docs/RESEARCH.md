@@ -115,12 +115,16 @@ what every "300 MB OCR model!" post does — leaves 880 MB untouched.
 
 **Chosen defaults, and why:**
 
+Totals include the 130.5 MB layout model. Neither repo publishes a quantized
+vision tower, so F16 is the only off-the-shelf option.
+
 | Profile | Decoder | Vision tower | On-disk | Recommended device |
 | --- | --- | --- | --- | --- |
-| **Balanced (default)** | Q4_K_M 300 MB | F16 880 MB | **~1.18 GB** | 6 GB+ RAM |
-| Compact | Q4_K_M 300 MB | Q8_0 ≈470 MB | **~0.77 GB** | 4 GB RAM |
-| Quality | Q6_K 385 MB | F16 880 MB | ~1.27 GB | 8 GB RAM |
-| Reference | Q8_0 498 MB | F16 880 MB | ~1.38 GB | 8 GB+ RAM |
+| **Balanced (default)** | Q4_K_M 300 MB | F16 882 MB | **~1.31 GB** | 6 GB+ RAM |
+| Better | Q5_K_M 342 MB | F16 882 MB | ~1.35 GB | 6 GB+ RAM |
+| Best | Q6_K 385 MB | F16 882 MB | ~1.40 GB | 8 GB RAM |
+| Reference | Q8_0 498 MB | F16 882 MB | ~1.51 GB | 8 GB+ RAM |
+| Self-built compact | Q4_K_M 300 MB | Q8_0 ≈470 MB | ~0.90 GB | 4 GB RAM |
 
 * **Decoder → Q4_K_M.** K-quants keep per-block scales; at 0.3B the decoder is mostly doing
   constrained transcription of already-legible crops, not open-ended reasoning, so 4-bit K-quant
@@ -130,12 +134,13 @@ what every "300 MB OCR model!" post does — leaves 880 MB untouched.
   raw pixels; OCR accuracy depends on fine stroke detail, and the tower runs at *native
   resolution*, so quantization noise is not averaged away by a fixed 224×224 downscale. Keeping
   it at F16 protects exactly the capability (small text, formulas, CJK) that justified choosing
-  this model. Q8_0 is offered as the Compact profile because 8-bit is near-lossless in practice
+  this model. A self-built Q8_0 tower is near-lossless in practice
   and halves the largest file — a good deal on 4 GB devices.
 * The app **never downloads weights**. The user fetches files and grants them through SAF, so a
   quantization choice is a user choice, not something we hide behind a "download" button.
 
-`tools/` documents how to produce a Q8_0 mmproj with `llama-quantize` for the Compact profile.
+`docs/MODELS.md` documents how to produce a Q8_0 mmproj with `llama-quantize` if you
+need the space; it is optional, not a profile the app assumes.
 
 ### 3.3 Why not just run the decoder at BF16 and mmap everything?
 
