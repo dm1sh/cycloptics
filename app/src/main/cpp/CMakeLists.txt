@@ -5,6 +5,42 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# ---------------------------------------------------------------------------
+# Optimise the debug variant too.
+#
+# AGP maps a debuggable variant to CMAKE_BUILD_TYPE=Debug, and the NDK toolchain
+# defines that configuration as "-O0 -g". Every ggml kernel then compiles to
+# unvectorised, fully stack-spilled code. Measured on the arm64-v8a
+# libcycloptics.so from CI (tests/native_opt_check.py):
+#
+#                    .text        insns      fmla   stack frames   load+store
+#   debug   (-O0)   11.50 MB    2,874,975      132       64,611        50.1%
+#   release (-O3)    5.53 MB    1,382,345    1,643        3,593        29.8%
+#
+# That is the whole "~773 ms per encoder node / ~1 GFLOP/s" mystery: the Pixel 9
+# log shows 4 threads pinned to the big cores in /top-app at 3.97x parallelism,
+# so the work was genuinely running -- just compiled without optimisation.
+# A debug APK is what we hand to the test device, so every measurement we took
+# was of -O0 code.
+#
+# Keep -g so tombstones stay readable; only the optimisation level changes.
+# CMAKE_BUILD_TYPE itself is left alone so assertions and NDEBUG stay as AGP
+# intends, and this must run before add_subdirectory() so llama.cpp, ggml and
+# djvulibre inherit it.
+# ---------------------------------------------------------------------------
+foreach(_cfg C CXX)
+    foreach(_var CMAKE_${_cfg}_FLAGS_DEBUG CMAKE_${_cfg}_FLAGS_RELWITHDEBINFO)
+        if(DEFINED ${_var})
+            string(REPLACE "-O0" "-O2" _fixed "${${_var}}")
+            if(NOT _fixed MATCHES "(^| )-O[0-9s]")
+                set(_fixed "${_fixed} -O2")
+            endif()
+            set(${_var} "${_fixed}" CACHE STRING "Optimised by Cycloptics" FORCE)
+            message(STATUS "Cycloptics: ${_var} = ${_fixed}")
+        endif()
+    endforeach()
+endforeach()
+
 if(NOT DEFINED CYCLOPTICS_LLAMA_DIR)
     message(FATAL_ERROR "CYCLOPTICS_LLAMA_DIR is not set")
 endif()

@@ -447,3 +447,83 @@ That single number discriminates the remaining possibilities:
 
 and `cpuset=/background` with `cpu=0..3` would confirm the little-core theory
 directly. The CPU-threads slider (1–8) is already in Settings for cross-checking.
+
+## 11. v1.0.5 answered it: the debug build was `-O0`
+
+The foreground-priority hypothesis in §10.1 is **refuted**, and the replacement
+is conclusive. Log `0e9a41efc97b` (Pixel 9, `61db8b8`):
+
+```
+thread[pre-encode]  tid=16558 DefaultDispatch nice=-2 cpu=7 cpuset=/top-app
+thread[post-encode] tid=16570 DefaultDispatch nice=-2 cpu=5 utime=6192 cpuset=/top-app
+thread[post-encode] tid=16571 DefaultDispatch nice=-2 cpu=4 utime=6162 cpuset=/top-app
+thread[post-encode] tid=16572 DefaultDispatch nice=-2 cpu=6 utime=6038 cpuset=/top-app
+prefill: vision encode ok in 62.16s, cpu=246.71s, parallelism=3.97x
+```
+
+So the threads were **already** in `/top-app`, on cores 4–7 (the A720/X4 cluster),
+at `nice=-2`, and each accumulated ~61 s of user time over a 62 s wall clock.
+Nothing was starved, parked on little cores, or blocked. All seven regions
+behaved identically and returned 0 chars at the deadline.
+
+Two more facts from the same log narrow it further:
+
+* Cost tracks the **preprocessed** patch count, not the crop. A 268×48 title is
+  upscaled by the PaddleOCR preprocessor to 812×168 (696 patches), so every
+  region lands at 660–868 patches and costs ~60 s. Tiny crops are not cheap.
+* Per-group timings are dominated by the matmuls inside each 8-node group, not
+  by the op named at the group's end. `ffn_up`/`ffn_down` groups (6.9 GFLOP)
+  take 7.4 s ⇒ **~0.93 GFLOP/s**, i.e. ~0.25 GFLOP/s per core — roughly 20×
+  below even *scalar* peak for a 2.6 GHz A720, and ~100× below `sdot`.
+
+That last number is the tell: no scheduling, memory or graph explanation fits
+being slower than scalar code while burning four cores. The build does.
+
+### The measurement
+
+AGP maps a debuggable variant to `CMAKE_BUILD_TYPE=Debug`; the NDK toolchain
+defines that configuration as `-O0 -g`. Nothing in `CMakeLists.txt` overrode it.
+Disassembling `.text` of the arm64-v8a `libcycloptics.so` from both CI variants
+(`scripts/check_native_opt.py`):
+
+| | debug (`-O0`) | release (`-O3`) |
+|---|---|---|
+| `.text` | 11,499,900 B | 5,529,380 B |
+| instructions | 2,874,975 | 1,382,345 |
+| `fmla` | **132** | **1,643** |
+| `sdot` | 534 | 891 |
+| stack frames | **64,611** (22.47/1k) | **3,593** (2.60/1k) |
+| load+store share | 50.1% | 29.8% |
+| vector arith / 1k insns | 1.10 | 7.63 |
+
+`-O0` disables auto-vectorisation and forces every intermediate to the stack:
+12× fewer FMLA, 18× more stack frames, half of all instructions being memory
+traffic. The `sdot` instructions counted in §8 were present but surrounded by
+spill code, which is why "SIMD is compiled in" was true and still misleading.
+
+**Every device measurement in §8–§10 was taken on a debug APK, so all of it
+measured `-O0` code.** That, not llama.cpp, is why the encoder looked two orders
+of magnitude off; the LiteRT-LM comparison in §10 was against an unoptimised
+baseline and must be re-run before it means anything.
+
+### The fix
+
+`app/src/main/cpp/CMakeLists.txt` rewrites `-O0` to `-O2` in the Debug and
+RelWithDebInfo configurations before `add_subdirectory()`, so ggml, llama.cpp
+and djvulibre all inherit it. `-g` is kept so tombstones stay readable, and
+`CMAKE_BUILD_TYPE` is untouched so assertions behave as AGP intends.
+
+`scripts/check_native_opt.py` asserts the shipped library is optimised, using
+stack-frame and vector-arithmetic density rather than symbol names (which R8 and
+strip remove). It fails on the old debug `.so` and passes on the release one; CI
+runs it on every APK.
+
+### Still open
+
+* Re-measure encode time and end-to-end page time on the device with `-O2`.
+  Until a log shows a region completing **with text**, the stall is not fixed.
+* Three `SEGV_MTESERR` tombstones (17:54, 17:55, 18:18) precede the measured run
+  in this log — real MTE tag faults, i.e. a genuine memory bug, unrelated to
+  optimisation and still to be diagnosed.
+* The preprocessor's minimum-area upscale means a 268×48 title costs as much as
+  a full table. Worth revisiting once the kernels run at the right speed.
