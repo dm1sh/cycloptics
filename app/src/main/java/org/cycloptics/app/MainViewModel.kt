@@ -19,6 +19,7 @@ import org.cycloptics.app.data.ModelStore
 import org.cycloptics.app.data.SettingsRepository
 import org.cycloptics.app.engine.DiagLog
 import org.cycloptics.app.engine.OcrEngine
+import org.cycloptics.app.engine.VlmBridge
 import org.cycloptics.app.input.PageSource
 import org.cycloptics.app.input.PageSources
 import org.cycloptics.app.markdown.DocumentImages
