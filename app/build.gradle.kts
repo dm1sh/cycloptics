@@ -178,6 +178,7 @@ dependencies {
     // Layout stage. Maven Central is an F-Droid trusted source; telemetry is disabled
     // at runtime and the app holds no INTERNET permission. See docs/FDROID.md.
     implementation(libs.onnxruntime.android)
+    implementation(libs.litertlm.android)
 
     // Markdown rendering: tables, strike-through, task lists, LaTeX.
     implementation(libs.markwon.core)
