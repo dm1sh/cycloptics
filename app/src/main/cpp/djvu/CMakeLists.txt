@@ -6,8 +6,10 @@
 
 set(DJVU_SRC "${CYCLOPTICS_DJVU_DIR}/libdjvu")
 
+# Every .cpp is needed: ddjvuapi.cpp references DjVuDumpHelper (page/file dumps)
+# and DjVuToPS (ddjvu_document_print), so dropping them breaks the link even
+# though Cycloptics never calls those entry points.
 file(GLOB DJVU_SOURCES "${DJVU_SRC}/*.cpp")
-list(FILTER DJVU_SOURCES EXCLUDE REGEX ".*(DjVuDumpHelper|DjVuToPS)\\.cpp$")
 
 add_library(djvulibre STATIC ${DJVU_SOURCES})
 

@@ -4,7 +4,11 @@ kotlin = "2.2.21"
 coreKtx = "1.17.0"
 activityCompose = "1.12.4"
 lifecycle = "2.9.4"
-composeBom = "2026.11.01"
+# 2026.08.00 and later pull compose-ui 1.12.x, whose AAR metadata demands
+# compileSdk 37 and AGP 9.1+. 2026.06.01 is the newest BOM that fits the
+# compileSdk 36 / AGP 8.13.2 toolchain F-Droid can build. Verified with
+# scripts/check_aar_metadata.py.
+composeBom = "2026.06.01"
 coroutines = "1.10.2"
 documentfile = "1.1.0"
 exifinterface = "1.4.1"

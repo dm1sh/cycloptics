@@ -40,6 +40,9 @@ jobs:
       - name: Verify FOSS constraints
         run: python3 scripts/verify_foss.py
 
+      - name: Verify androidx deps fit compileSdk 36 / AGP 8.13
+        run: python3 scripts/check_aar_metadata.py 36 2026.06.01
+
       - name: Verify pinned submodules are present
         run: |
           test -f third_party/llama.cpp/CMakeLists.txt
