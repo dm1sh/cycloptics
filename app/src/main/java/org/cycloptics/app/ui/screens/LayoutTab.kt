@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package org.cycloptics.app.ui.screens
 
 import android.graphics.BitmapFactory
@@ -5,10 +7,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +22,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -33,6 +40,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,26 +67,54 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import org.cycloptics.app.SelectionMode
 import org.cycloptics.app.UiState
+import org.cycloptics.app.engine.LayoutCandidate
 import org.cycloptics.app.engine.LayoutHitTest
 import org.cycloptics.app.engine.LayoutPage
 import org.cycloptics.app.engine.LayoutRules
+import org.cycloptics.app.engine.RegionTypes
 import java.util.Locale
+import kotlin.math.roundToInt
+
+/** Which item is being dragged, and how far it currently sits from its slot. */
+private class DragState {
+    var activeKey by mutableStateOf<String?>(null)
+    var delta by mutableFloatStateOf(0f)
+}
+
+/** Zoom of the preview, hoisted so a row tap can drive it as well as a pinch. */
+private class ZoomState {
+    var scale by mutableFloatStateOf(1f)
+    var offset by mutableStateOf(Offset.Zero)
+    var view by mutableStateOf(IntSize.Zero)
+
+    fun clamp(o: Offset, s: Float): Offset {
+        val mx = (s - 1f) * view.width / 2f
+        val my = (s - 1f) * view.height / 2f
+        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+
+    fun reset() { scale = 1f; offset = Offset.Zero }
+}
 
 /**
- * The layout tab: every page, every rectangle the detector found with its
- * probability, and direct control over what is read and in what order.
+ * The layout tab: page tabs, the preview, and the region list.
  *
- * Rectangles below the display threshold are drawn too, dashed. They are the
- * reason this tab exists — a real run scored a document title at 0.37 and dropped
- * it without saying so.
+ * The preview is the control — tap a rectangle to include or skip it, long-press
+ * it to change its type. The list mirrors it and adds reordering, removal and a
+ * preview of what each region actually read.
  */
 @Composable
 fun LayoutTab(
@@ -88,21 +126,41 @@ fun LayoutTab(
     onMoveRegion: (Int, Int, Int) -> Unit,
     onMovePage: (Int, Int) -> Unit,
     onRemovePage: (Int) -> Unit,
+    onRemoveRegion: (Int, Int) -> Unit,
+    onSetType: (Int, Int, String) -> Unit,
+    onSelectPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val pageStepPx = with(density) { 56.dp.toPx() }
-    val rowHeight = 60.dp
+    val scope = rememberCoroutineScope()
+    val rowHeight = 76.dp
     val rowStepPx = with(density) { rowHeight.toPx() }
+    val tabStepPx = with(density) { 88.dp.toPx() }
+
+    val rowDrag = remember { DragState() }
+    val tabDrag = remember { DragState() }
+    var typeDialogFor by remember { mutableStateOf<Int?>(null) }
+
+    val pages = state.layoutPages
+    val selIdx = pages.indexOfFirst { it.pageIndex == state.selectedPage }.let { if (it >= 0) it else 0 }
+    val page = pages.getOrNull(selIdx)
+    val zoom = remember(page?.pageIndex) { ZoomState() }
+
+    // Content offset of the preview inside the scrolling column, so a row tap can
+    // bring it into view. Root positions differ by the current scroll, so adding
+    // scrollState.value recovers the stable content offset.
+    var containerY by remember { mutableFloatStateOf(0f) }
+    var imageY by remember { mutableFloatStateOf(0f) }
 
     Column(
         modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
+            .onGloballyPositioned { containerY = it.positionInRoot().y }
             .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (state.layoutPages.isEmpty() && state.layoutPending.isEmpty()) {
+        if (pages.isEmpty() && state.layoutPending.isEmpty()) {
             Text(
                 if (state.running) "Analysing layout…"
                 else "Detected regions appear here once a page has been analysed.",
@@ -112,116 +170,248 @@ fun LayoutTab(
             return@Column
         }
 
+        PageTabs(
+            state = state,
+            selIdx = selIdx,
+            drag = tabDrag,
+            stepPx = tabStepPx,
+            onSelectPage = onSelectPage,
+            onMovePage = onMovePage,
+            onRemovePage = onRemovePage,
+        )
+
+        if (page == null) {
+            Text(
+                "Waiting for layout analysis…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+
+        val selected = page.candidates.count { state.enabledRegions[it.id] ?: it.enabled }
         Text(
-            "Tap a rectangle to include or skip it. Pinch to zoom, drag to pan. " +
-                "Hold the handle to reorder; the cross drops a page.",
+            "$selected of ${page.candidates.size} selected · " +
+                String.format(Locale.US, "threshold %.2f", threshold),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+            "Tap a box to include or skip it, long-press to change its type. " +
+                "Tap a row below to zoom to it.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        state.layoutPages.forEachIndexed { index, page ->
-            PageCard(
+        Box(Modifier.onGloballyPositioned { imageY = it.positionInRoot().y }) {
+            ZoomableLayout(
                 state = state,
                 page = page,
-                index = index,
-                pageCount = state.layoutPages.size,
                 threshold = threshold,
-                rowHeight = rowHeight,
-                rowStepPx = rowStepPx,
-                pageStepPx = pageStepPx,
+                zoom = zoom,
                 onToggle = onToggle,
-                onBulk = onBulk,
-                onMoveRegion = onMoveRegion,
-                onMovePage = onMovePage,
-                onRemovePage = onRemovePage,
+                onLongPressRegion = { id -> typeDialogFor = id },
             )
         }
 
-        // Placeholders, so a multi-page document shows its full extent from the
-        // start rather than growing one card at a time.
-        state.layoutPending.forEach { p ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Page ${p + 1}", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { onBulk(page.pageIndex, SelectionMode.ALL) }) { Text("All") }
+            OutlinedButton(onClick = { onBulk(page.pageIndex, SelectionMode.NONE) }) { Text("None") }
+            OutlinedButton(
+                onClick = { onBulk(page.pageIndex, SelectionMode.ABOVE_THRESHOLD) },
+            ) { Text("≥ thr") }
+        }
+
+        page.candidates.forEachIndexed { i, c ->
+            CandidateRow(
+                state = state,
+                candidate = c,
+                threshold = threshold,
+                rowHeight = rowHeight,
+                stepPx = rowStepPx,
+                drag = rowDrag,
+                onToggle = { onToggle(c.id) },
+                onStep = { dir -> onMoveRegion(page.pageIndex, i, i + dir) },
+                onRemove = { onRemoveRegion(page.pageIndex, c.id) },
+                onLongPress = { typeDialogFor = c.id },
+                onFocus = {
+                    // Zoom first, then scroll: the framing needs the measured view,
+                    // which exists because the preview is always composed.
+                    LayoutHitTest.frameBox(
+                        c.box, page.width, page.height,
+                        zoom.view.width.toFloat(), zoom.view.height.toFloat(),
+                    )?.let { f ->
+                        zoom.scale = f[0]
+                        zoom.offset = zoom.clamp(Offset(f[1], f[2]), f[0])
+                    }
+                    val target = (imageY - containerY + scrollState.value).roundToInt()
+                    scope.launch { scrollState.animateScrollTo(target.coerceAtLeast(0)) }
+                },
+            )
+        }
+        Spacer(Modifier.height(40.dp))
+    }
+
+    // Retyping is a layout edit like any other, so it goes through the same
+    // override confirmation in the ViewModel.
+    typeDialogFor?.let { id ->
+        val c = pages.flatMap { it.candidates }.firstOrNull { it.id == id }
+        val owner = pages.firstOrNull { p -> p.candidates.any { it.id == id } }
+        if (c != null && owner != null) {
+            TypeDialog(
+                candidate = c,
+                onDismiss = { typeDialogFor = null },
+                onPick = { label ->
+                    typeDialogFor = null
+                    onSetType(owner.pageIndex, id, label)
+                },
+            )
+        } else {
+            typeDialogFor = null
+        }
+    }
+}
+
+/**
+ * Page tabs. The label is the drag handle: hold it and drag sideways to reorder
+ * pages. Tapping the tab selects; the cross removes the page.
+ */
+@Composable
+private fun PageTabs(
+    state: UiState,
+    selIdx: Int,
+    drag: DragState,
+    stepPx: Float,
+    onSelectPage: (Int) -> Unit,
+    onMovePage: (Int, Int) -> Unit,
+    onRemovePage: (Int) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        state.layoutPages.forEachIndexed { index, p ->
+            val key = "tab-${p.pageIndex}"
+            val dragging = drag.activeKey == key
+            val currentStep by rememberUpdatedState({ dir: Int -> onMovePage(index, index + dir) })
+            var accum by remember { mutableFloatStateOf(0f) }
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = if (index == selIdx) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .zIndex(if (dragging) 1f else 0f)
+                    .graphicsLayer {
+                        translationX = if (dragging) drag.delta else 0f
+                        shadowElevation = if (dragging) 8f else 0f
+                    },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Waiting for layout analysis…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Page ${p.pageIndex + 1}",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .clickable(onClick = { onSelectPage(p.pageIndex) })
+                            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp)
+                            .pointerInput(p.pageIndex, stepPx) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        accum = 0f
+                                        drag.activeKey = key
+                                        drag.delta = 0f
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDragEnd = { drag.activeKey = null; drag.delta = 0f },
+                                    onDragCancel = { drag.activeKey = null; drag.delta = 0f },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        accum += amount.x
+                                        while (accum >= stepPx) {
+                                            currentStep(1)
+                                            accum -= stepPx
+                                        }
+                                        while (accum <= -stepPx) {
+                                            currentStep(-1)
+                                            accum += stepPx
+                                        }
+                                        drag.delta = accum
+                                    },
+                                )
+                            },
                     )
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    IconButton(
+                        onClick = { onRemovePage(p.pageIndex) },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Remove page ${p.pageIndex + 1}",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(40.dp))
+        // Pending pages are visible from the start, so the document's full extent
+        // is known before analysis reaches them.
+        state.layoutPending.forEach { p ->
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surface,
+            ) {
+                Text(
+                    "Page ${p + 1} …",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun PageCard(
-    state: UiState,
-    page: LayoutPage,
-    index: Int,
-    pageCount: Int,
-    threshold: Float,
-    rowHeight: androidx.compose.ui.unit.Dp,
-    rowStepPx: Float,
-    pageStepPx: Float,
-    onToggle: (Int) -> Unit,
-    onBulk: (Int, SelectionMode) -> Unit,
-    onMoveRegion: (Int, Int, Int) -> Unit,
-    onMovePage: (Int, Int) -> Unit,
-    onRemovePage: (Int) -> Unit,
+private fun TypeDialog(
+    candidate: LayoutCandidate,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
 ) {
-    val selected = page.candidates.count { state.enabledRegions[it.id] ?: it.enabled }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DragHandle(
-                    stableKey = "page-${page.pageIndex}",
-                    thresholdPx = pageStepPx,
-                    label = "Reorder page ${page.pageIndex + 1}",
-                    onStep = { dir -> onMovePage(index, index + dir) },
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Region type") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    "The type selects the reading task and how the result is rendered. " +
+                        "Changing it reads this region again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Page ${page.pageIndex + 1}" + if (pageCount > 1) "  ·  position ${index + 1}" else "",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        "$selected of ${page.candidates.size} selected · " +
-                            String.format(Locale.US, "threshold %.2f", threshold),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Spacer(Modifier.height(8.dp))
+                RegionTypes.CHOICES.forEach { label ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = { onPick(label) })
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = label == candidate.label, onClick = { onPick(label) })
+                        Column(Modifier.weight(1f)) {
+                            Text(label.replace('_', ' '), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                RegionTypes.describe(label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
-                IconButton(onClick = { onRemovePage(page.pageIndex) }) {
-                    Icon(Icons.Filled.Close, contentDescription = "Remove page ${page.pageIndex + 1}")
-                }
             }
-
-            ZoomableLayout(state, page, threshold, onToggle)
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { onBulk(page.pageIndex, SelectionMode.ALL) }) { Text("All") }
-                OutlinedButton(onClick = { onBulk(page.pageIndex, SelectionMode.NONE) }) { Text("None") }
-                OutlinedButton(
-                    onClick = { onBulk(page.pageIndex, SelectionMode.ABOVE_THRESHOLD) },
-                ) { Text("≥ thr") }
-            }
-
-            page.candidates.forEachIndexed { i, c ->
-                CandidateRow(
-                    state = state,
-                    candidate = c,
-                    threshold = threshold,
-                    rowHeight = rowHeight,
-                    stepPx = rowStepPx,
-                    onToggle = { onToggle(c.id) },
-                    onStep = { dir -> onMoveRegion(page.pageIndex, i, i + dir) },
-                )
-            }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /**
@@ -229,15 +419,17 @@ private fun PageCard(
  *
  * Gestures live on the outer, untransformed Box so tap coordinates are in view
  * space; [LayoutHitTest.imagePoint] inverts the zoom and the letterbox from there.
- * Putting the tap detector inside the graphicsLayer would hand it coordinates
- * that are already transformed, and every hit would be wrong when zoomed.
+ * Inside the graphicsLayer the coordinates would already be transformed and every
+ * hit would be wrong when zoomed.
  */
 @Composable
 private fun ZoomableLayout(
     state: UiState,
     page: LayoutPage,
     threshold: Float,
+    zoom: ZoomState,
     onToggle: (Int) -> Unit,
+    onLongPressRegion: (Int) -> Unit,
 ) {
     val preview = remember(page.previewJpeg) {
         runCatching {
@@ -246,75 +438,47 @@ private fun ZoomableLayout(
     }
     val ratio = if (page.height > 0) page.width.toFloat() / page.height else 1f
 
-    var scale by remember(page.pageIndex) { mutableFloatStateOf(1f) }
-    var offset by remember(page.pageIndex) { mutableStateOf(Offset.Zero) }
-    var viewSize by remember(page.pageIndex) { mutableStateOf(IntSize.Zero) }
-
-    fun clampOffset(o: Offset, s: Float): Offset {
-        val mx = (s - 1f) * viewSize.width / 2f
-        val my = (s - 1f) * viewSize.height / 2f
-        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
-    }
-
     val transform = rememberTransformableState { zoomChange, panChange, _ ->
-        val next = (scale * zoomChange).coerceIn(1f, 8f)
-        scale = next
-        offset = if (next <= 1.001f) Offset.Zero else clampOffset(offset + panChange, next)
+        val next = (zoom.scale * zoomChange).coerceIn(1f, 8f)
+        zoom.scale = next
+        zoom.offset = if (next <= 1.001f) Offset.Zero else zoom.clamp(zoom.offset + panChange, next)
     }
 
     val activeColor = MaterialTheme.colorScheme.primary
     val faintColor = MaterialTheme.colorScheme.outline
     val belowColor = MaterialTheme.colorScheme.tertiary
     val textSize = with(LocalDensity.current) { 11.sp.toPx() }
-    val paint = remember {
-        android.graphics.Paint().apply {
-            isAntiAlias = true
-            // A shadow, not a plate: the caption sits over the page image and has
-            // to stay readable on both white paper and a dark photograph.
-            setShadowLayer(4f, 0f, 1.5f, android.graphics.Color.BLACK)
-        }
-    }
+    val paint = remember { android.graphics.Paint().apply { isAntiAlias = true } }
 
-    fun fit(): Float {
-        if (viewSize.width <= 0 || page.width <= 0) return 0f
-        return minOf(
-            viewSize.width.toFloat() / page.width,
-            viewSize.height.toFloat() / page.height.coerceAtLeast(1),
+    fun hitAt(tap: Offset): Int? {
+        if (zoom.view.width <= 0 || page.width <= 0) return null
+        val f = minOf(
+            zoom.view.width.toFloat() / page.width,
+            zoom.view.height.toFloat() / page.height.coerceAtLeast(1),
         )
+        if (f <= 0f) return null
+        val pt = LayoutHitTest.imagePoint(
+            tapX = tap.x, tapY = tap.y,
+            viewW = zoom.view.width.toFloat(), viewH = zoom.view.height.toFloat(),
+            scale = zoom.scale, translationX = zoom.offset.x, translationY = zoom.offset.y,
+            pageW = page.width, pageH = page.height,
+        ) ?: return null
+        val band = (textSize / zoom.scale) * 1.45f / f
+        return LayoutHitTest.hit(page.candidates, pt[0], pt[1], band)
     }
 
-    // The caption is drawn inside the top of the box, so the strip it occupies is
-    // excluded from hit testing: a label is not a button.
-    val onTap: (Offset) -> Unit = { tap ->
-        val f = fit()
-        if (f > 0f) {
-            val pt = LayoutHitTest.imagePoint(
-                tapX = tap.x, tapY = tap.y,
-                viewW = viewSize.width.toFloat(), viewH = viewSize.height.toFloat(),
-                scale = scale, translationX = offset.x, translationY = offset.y,
-                pageW = page.width, pageH = page.height,
-            )
-            if (pt != null) {
-                val band = (textSize / scale) * 1.45f / f
-                LayoutHitTest.hit(page.candidates, pt[0], pt[1], band)?.let(onToggle)
-            }
-        }
-    }
-    val onDoubleTap: (Offset) -> Unit = { tap ->
-        if (scale > 1.05f) {
-            scale = 1f
-            offset = Offset.Zero
+    val currentTap by rememberUpdatedState({ t: Offset -> hitAt(t)?.let(onToggle) })
+    val currentLong by rememberUpdatedState({ t: Offset -> hitAt(t)?.let(onLongPressRegion) })
+    val currentDouble by rememberUpdatedState({ t: Offset ->
+        if (zoom.scale > 1.05f) {
+            zoom.reset()
         } else {
             val next = 3f
-            val c = Offset(viewSize.width / 2f, viewSize.height / 2f)
-            scale = next
-            offset = clampOffset((tap - c) * (1f - next), next)
+            val c = Offset(zoom.view.width / 2f, zoom.view.height / 2f)
+            zoom.scale = next
+            zoom.offset = zoom.clamp((t - c) * (1f - next), next)
         }
-    }
-    // Updated without restarting the detector: keying pointerInput on scale would
-    // cancel an in-flight tap on every zoom step.
-    val currentTap by rememberUpdatedState(onTap)
-    val currentDouble by rememberUpdatedState(onDoubleTap)
+    })
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(
@@ -322,10 +486,11 @@ private fun ZoomableLayout(
                 .fillMaxWidth()
                 .aspectRatio(ratio.coerceIn(0.2f, 5f))
                 .clipToBounds()
-                .onSizeChanged { viewSize = it }
+                .onSizeChanged { zoom.view = it }
                 .pointerInput(page.pageIndex) {
                     detectTapGestures(
                         onTap = { currentTap(it) },
+                        onLongPress = { currentLong(it) },
                         onDoubleTap = { currentDouble(it) },
                     )
                 }
@@ -335,10 +500,10 @@ private fun ZoomableLayout(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.offset.x
+                        translationY = zoom.offset.y
                     },
             ) {
                 if (preview != null) {
@@ -352,9 +517,7 @@ private fun ZoomableLayout(
                 Canvas(Modifier.fillMaxSize()) {
                     val sx = size.width / page.width.coerceAtLeast(1)
                     val sy = size.height / page.height.coerceAtLeast(1)
-                    // Divided by scale so strokes and captions keep a constant
-                    // size on screen instead of growing into the rectangles.
-                    val ts = textSize / scale
+                    val ts = textSize / zoom.scale
                     paint.textSize = ts
                     page.candidates.forEach { c ->
                         val on = state.enabledRegions[c.id] ?: c.enabled
@@ -379,9 +542,13 @@ private fun ZoomableLayout(
                             ),
                         )
                         paint.color = color.toArgb()
+                        // A skipped region is de-emphasised, so its caption gets a
+                        // tight shadow; the full one made unselected labels smudge.
+                        paint.setShadowLayer(
+                            if (on) 4f else 1.2f, 0f, if (on) 1.5f else 0.5f,
+                            android.graphics.Color.BLACK,
+                        )
                         val label = "${c.label} ${String.format(Locale.US, "%.2f", c.score)}"
-                        // Lowered into the box, and clamped so a box at the very
-                        // top of the page still shows its caption.
                         val baseline = (top + ts * 1.05f).coerceAtMost(top + h).coerceAtLeast(ts)
                         drawIntoCanvas {
                             it.nativeCanvas.drawText(label, left + ts * 0.25f, baseline, paint)
@@ -392,102 +559,104 @@ private fun ZoomableLayout(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                String.format(Locale.US, "%.1f×", scale) +
-                    if (scale > 1.05f) " · double-tap to reset" else " · pinch to zoom, tap a box",
+                String.format(Locale.US, "%.1f×", zoom.scale) +
+                    if (zoom.scale > 1.05f) " · double-tap to reset" else " · pinch to zoom, tap a box",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            if (scale > 1.05f) {
-                TextButton(onClick = { scale = 1f; offset = Offset.Zero }) { Text("Reset") }
+            if (zoom.scale > 1.05f) {
+                TextButton(onClick = { zoom.reset() }) { Text("Reset") }
             }
         }
     }
 }
 
-/**
- * A press-and-drag reorder handle.
- *
- * Long-press first, so a normal swipe still scrolls the list — the reason a plain
- * drag detector cannot be used here. Keyed on a stable id rather than the index:
- * reordering changes the index, and rekeying on it would cancel the drag after
- * the first step.
- */
-@Composable
-private fun DragHandle(
-    stableKey: Any,
-    thresholdPx: Float,
-    label: String,
-    onStep: (Int) -> Unit,
-) {
-    val haptics = LocalHapticFeedback.current
-    val currentStep by rememberUpdatedState(onStep)
-    var accum by remember { mutableFloatStateOf(0f) }
-    Icon(
-        Icons.Filled.DragHandle,
-        contentDescription = label,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier
-            .size(28.dp)
-            .pointerInput(stableKey, thresholdPx) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = {
-                        accum = 0f
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    },
-                    onDragEnd = { accum = 0f },
-                    onDragCancel = { accum = 0f },
-                    onDrag = { change, amount ->
-                        change.consume()
-                        accum += amount.y
-                        while (accum >= thresholdPx) {
-                            currentStep(1)
-                            accum -= thresholdPx
-                        }
-                        while (accum <= -thresholdPx) {
-                            currentStep(-1)
-                            accum += thresholdPx
-                        }
-                    },
-                )
-            },
-    )
-}
-
 @Composable
 private fun CandidateRow(
     state: UiState,
-    candidate: org.cycloptics.app.engine.LayoutCandidate,
+    candidate: LayoutCandidate,
     threshold: Float,
-    rowHeight: androidx.compose.ui.unit.Dp,
+    rowHeight: Dp,
     stepPx: Float,
+    drag: DragState,
     onToggle: () -> Unit,
     onStep: (Int) -> Unit,
+    onRemove: () -> Unit,
+    onLongPress: () -> Unit,
+    onFocus: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val enabled = state.enabledRegions[candidate.id] ?: candidate.enabled
     val read = candidate.id in state.readRegions
     val failed = candidate.id in state.failedRegions
     val below = candidate.score < threshold
+    val snippet = state.regionSnippets[candidate.id]
+    val key = "region-${candidate.id}"
+    val dragging = drag.activeKey == key
+    val currentStep by rememberUpdatedState(onStep)
+    var accum by remember { mutableFloatStateOf(0f) }
+
     Card(
-        Modifier.fillMaxWidth().height(rowHeight).clickable(onClick = onToggle),
+        Modifier
+            .fillMaxWidth()
+            .height(rowHeight)
+            .zIndex(if (dragging) 1f else 0f)
+            .graphicsLayer {
+                // The row follows the finger; committing a step moves its slot and
+                // the residual keeps it under the touch point.
+                translationY = if (dragging) drag.delta else 0f
+                shadowElevation = if (dragging) 10f else 0f
+                scaleX = if (dragging) 1.02f else 1f
+                scaleY = if (dragging) 1.02f else 1f
+            },
         colors = CardDefaults.cardColors(
             containerColor = if (enabled) MaterialTheme.colorScheme.surfaceVariant
             else MaterialTheme.colorScheme.surface,
         ),
     ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 4.dp),
+            Modifier.fillMaxSize().padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DragHandle(
-                stableKey = "region-${candidate.id}",
-                thresholdPx = stepPx,
-                label = "Reorder ${candidate.label}",
-                onStep = onStep,
+            Icon(
+                Icons.Filled.DragHandle,
+                contentDescription = "Reorder ${candidate.label}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(30.dp)
+                    .pointerInput(candidate.id, stepPx) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                accum = 0f
+                                drag.activeKey = key
+                                drag.delta = 0f
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDragEnd = { drag.activeKey = null; drag.delta = 0f },
+                            onDragCancel = { drag.activeKey = null; drag.delta = 0f },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                accum += amount.y
+                                while (accum >= stepPx) {
+                                    currentStep(1)
+                                    accum -= stepPx
+                                }
+                                while (accum <= -stepPx) {
+                                    currentStep(-1)
+                                    accum += stepPx
+                                }
+                                drag.delta = accum
+                            },
+                        )
+                    },
             )
             Checkbox(checked = enabled, onCheckedChange = { onToggle() })
-            Spacer(Modifier.width(2.dp))
-            Column(Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .combinedClickable(onClick = onFocus, onLongClick = onLongPress),
+            ) {
                 Text(
                     candidate.label.replace('_', ' '),
                     style = MaterialTheme.typography.bodyMedium,
@@ -504,17 +673,31 @@ private fun CandidateRow(
                                 !enabled -> "skipped"
                                 failed -> "failed"
                                 read -> "read"
-                                candidate.id in state.queuedRegions -> "queued"
                                 else -> "queued"
                             },
                         )
                         if (below) append(" · below thr")
-                        if (candidate.label == LayoutRules.WHOLE_PAGE) append(" · nothing detected")
+                        if (candidate.label == LayoutRules.WHOLE_PAGE) append(" · whole page")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     color = if (below) MaterialTheme.colorScheme.tertiary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!snippet.isNullOrBlank()) {
+                    Text(
+                        snippet,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+            IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Remove ${candidate.label}",
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

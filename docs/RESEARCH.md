@@ -1059,3 +1059,67 @@ id stability, caption-aware hit testing, zoom/pan inversion, and the queue
 semantics including the tick-after-finish case. OTSL stays at 27. Compose and
 coroutines cannot be compiled here — no Android SDK — so the UI is verified by CI
 and needs a device for gesture feel.
+
+## 19. Retyping regions, page tabs, and rows that show what they read
+
+### The type is not a label
+
+`LayoutAnalyzer.LABELS` has 25 PP-DocLayoutV3 classes, and the label drives three
+separate things: `taskFor` picks the recognition prompt, `RegionBudget.maxTokens`
+picks the budget, and `render` picks the post-processing. A table the detector
+called `text` comes back as a paragraph of raw OTSL tokens; retyped to `table` it
+comes back as a Markdown table. So the type dialog offers **all 25 classes plus the
+whole-page fallback**, most useful first, each with a line saying what it does.
+The host test asserts every detector class is offered — a missing one would be a
+region the user cannot correct.
+
+Retyping therefore has to invalidate the old block: it was produced by a different
+task and rendered by a different rule. `LayoutEdit.SetType` drops the block, clears
+the read and failed marks, and re-queues the region if it is enabled. It goes
+through the same override confirmation as any other layout edit.
+
+### Page tabs, dragged by their labels
+
+Page selection is back to tabs, and the tab **label** is the drag handle: hold and
+drag sideways to reorder. Selection is stored as the source page index, not a
+position, so it follows its page through a reorder and falls back to the first page
+when the selected one is removed. Pending pages get a tab from the start, so the
+document's extent is known before analysis reaches them.
+
+### Rows: four independent targets
+
+The row now carries a cross (remove), a checkbox (include), a drag handle
+(reorder), and a text area (tap to focus, long-press to retype). The click and
+long-press handlers sit on the **text column only**, not the whole card: with them
+on the card, a long press on the drag handle could also open the type dialog,
+because whether the drag detector's long press consumes the down event is an
+implementation detail worth not depending on.
+
+Drag now moves the row itself. `DragState` holds the active key and the residual
+delta; the row applies it as `translationY` with a raised `zIndex`, and committing
+a step moves its slot while the residual keeps it under the finger.
+
+### Tap a row to see its region
+
+`LayoutHitTest.frameBox` returns the scale and translation that frame one box, and
+it is the exact inverse of `imagePoint` — the host test frames a box and then taps
+the view centre to confirm it lands on the box centre. Pan is clamped to the
+content, so a box in the corner is approached as far as the image allows rather
+than dragged off screen.
+
+Scrolling uses the difference of two root positions plus the current scroll:
+`imageY - containerY + scrollState.value` is the preview's stable content offset,
+which is what `animateScrollTo` needs.
+
+### Two small fixes
+
+The caption shadow on an **unselected** region was the same 4 px as a selected one,
+which smudged the de-emphasised labels; it is now 1.2 px. And each read row shows
+the beginning of its text, with Markdown scaffolding stripped — a row reading
+`$$` or `![Figure](…)` tells the user nothing, so formulas lose their delimiters,
+headings lose their hashes, and an image region simply says "figure".
+
+### Verification
+
+83 host assertions, up from 58. Compose still cannot be compiled here; CI compiles
+it and the gesture feel needs a device.

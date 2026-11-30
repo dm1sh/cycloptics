@@ -71,6 +71,9 @@ fun ResultScreen(
     onMoveRegion: (Int, Int, Int) -> Unit,
     onMovePage: (Int, Int) -> Unit,
     onRemovePage: (Int) -> Unit,
+    onRemoveRegion: (Int, Int) -> Unit,
+    onSetRegionType: (Int, Int, String) -> Unit,
+    onSelectLayoutPage: (Int) -> Unit,
     onConfirmExit: () -> Unit,
     onDismissExit: () -> Unit,
     onConfirmEdit: () -> Unit,
@@ -215,6 +218,9 @@ fun ResultScreen(
                     onMoveRegion = onMoveRegion,
                     onMovePage = onMovePage,
                     onRemovePage = onRemovePage,
+                    onRemoveRegion = onRemoveRegion,
+                    onSetType = onSetRegionType,
+                    onSelectPage = onSelectLayoutPage,
                 )
 
                 ResultTab.MARKDOWN -> Column(Modifier.fillMaxSize()) {

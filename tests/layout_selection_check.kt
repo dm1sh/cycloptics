@@ -5,6 +5,7 @@ import org.cycloptics.app.engine.LayoutPage
 import org.cycloptics.app.engine.LayoutRules
 import org.cycloptics.app.engine.LayoutHitTest
 import org.cycloptics.app.engine.MarkdownAssembly
+import org.cycloptics.app.engine.RegionTypes
 import org.cycloptics.app.engine.Reorder
 import org.cycloptics.app.engine.WorkQueue
 
@@ -234,6 +235,73 @@ fun main() {
         WorkQueue.nextRegion(qpages, allQueued, allQueued) == null)
     check("  a removed page contributes no work",
         WorkQueue.nextRegion(listOf(qp2), allQueued, setOf(301)) == null)
+
+    // ---- region types ----
+    println("\nregion types:")
+    // The 25 PP-DocLayoutV3 classes, in model index order. Every one must be
+    // offered, or a mis-detected region cannot be corrected to its real class.
+    val detectorLabels = listOf(
+        "abstract", "algorithm", "aside_text", "chart", "content",
+        "display_formula", "doc_title", "figure_title", "footer", "footer_image",
+        "footnote", "formula_number", "header", "header_image", "image",
+        "inline_formula", "number", "paragraph_title", "reference", "reference_content",
+        "seal", "table", "text", "vertical_text", "vision_footnote",
+    )
+    val offered = RegionTypes.CHOICES.toSet()
+    check("  every detector class can be chosen", offered.containsAll(detectorLabels),
+        (detectorLabels - offered).toString())
+    check("  the whole-page fallback can be chosen", LayoutRules.WHOLE_PAGE in offered)
+    check("  no duplicate choices", RegionTypes.CHOICES.size == offered.size)
+    check("  every choice is described", RegionTypes.CHOICES.all { RegionTypes.describe(it).isNotBlank() })
+    check("  an image type says it is not read",
+        RegionTypes.describe("image").contains("not read"))
+    check("  a table says it becomes Markdown", RegionTypes.describe("table").contains("Markdown"))
+    check("  furniture is flagged as furniture", RegionTypes.describe("header").contains("furniture"))
+
+    // ---- zoom-to-region framing ----
+    println("\nzoom to a region:")
+    // 200x100 view, 100x100 page: fit=1, letterboxed 50px left/right.
+    val centred = LayoutHitTest.frameBox(LayoutBox(40f, 40f, 60f, 60f), 100, 100, 200f, 100f)
+    check("  a centred box needs no pan",
+        centred != null && abs(centred[1]) < 0.01f && abs(centred[2]) < 0.01f,
+        centred?.toList().toString())
+    check("  the box is enlarged to fill the view",
+        centred != null && centred[0] > 3f && centred[0] < 4f, centred?.toList().toString())
+    // Round trip: framing then tapping the view centre must land on the box centre.
+    val back = LayoutHitTest.imagePoint(
+        100f, 50f, 200f, 100f, centred!![0], centred[1], centred[2], 100, 100,
+    )
+    check("  framing round-trips through the hit test",
+        back != null && abs(back[0] - 50f) < 0.05f && abs(back[1] - 50f) < 0.05f,
+        back?.toList().toString())
+    val corner = LayoutHitTest.frameBox(LayoutBox(0f, 0f, 20f, 20f), 100, 100, 200f, 100f)
+    check("  a corner box pans towards it",
+        corner != null && corner[1] > 0f && corner[2] > 0f, corner?.toList().toString())
+    check("  the pan is clamped to the content",
+        corner != null && corner[2] <= (corner[0] - 1f) * 50f + 0.01f, corner?.toList().toString())
+    val whole = LayoutHitTest.frameBox(LayoutBox(0f, 0f, 100f, 100f), 100, 100, 200f, 100f)
+    check("  a full-page box stays at 1x", whole != null && abs(whole[0] - 1f) < 0.01f)
+    val tiny = LayoutHitTest.frameBox(LayoutBox(50f, 50f, 51f, 51f), 100, 100, 200f, 100f)
+    check("  a tiny box is capped at the zoom limit", tiny != null && tiny[0] <= 8f)
+    check("  an unmeasured view is rejected",
+        LayoutHitTest.frameBox(LayoutBox(0f, 0f, 10f, 10f), 100, 100, 0f, 0f) == null)
+
+    // ---- row snippets ----
+    println("\nregion text snippets:")
+    check("  a heading loses its hashes", MarkdownAssembly.snippet("# Title") == "Title")
+    check("  a sub-heading too", MarkdownAssembly.snippet("## Sub") == "Sub")
+    check("  formula delimiters are stripped", MarkdownAssembly.snippet("\$\$x+y\$\$") == "x+y")
+    check("  bold markers are stripped", MarkdownAssembly.snippet("**SEAL**") == "SEAL")
+    check("  an image region says figure",
+        MarkdownAssembly.snippet("![Figure](images/p1-fig1.png)") == "figure")
+    check("  newlines collapse to one line",
+        MarkdownAssembly.snippet("first\nsecond\n\nthird") == "first second third")
+    check("  long text is truncated with an ellipsis",
+        MarkdownAssembly.snippet("x".repeat(200), max = 10) == "x".repeat(9) + "…",
+        MarkdownAssembly.snippet("x".repeat(200), max = 10))
+    check("  short text is untouched", MarkdownAssembly.snippet("hello", max = 10) == "hello")
+    check("  empty yields empty", MarkdownAssembly.snippet("   ") == "")
+    check("  markup-only yields empty", MarkdownAssembly.snippet("\$\$\$\$") == "")
 
     println(if (fails == 0) "\nall checks passed" else "\n$fails FAILURES")
     if (fails != 0) kotlin.system.exitProcess(1)

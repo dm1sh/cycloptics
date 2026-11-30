@@ -77,6 +77,42 @@ object Reorder {
 }
 
 /**
+ * The types a region can be changed to.
+ *
+ * The label is not cosmetic: it selects the recognition task, the token budget
+ * and how the raw output is rendered. Retyping a table the detector called "text"
+ * is the difference between a Markdown table and a paragraph of OTSL tokens.
+ */
+object RegionTypes {
+
+    /** Most useful first; the tail is the rest of the PP-DocLayoutV3 classes. */
+    val CHOICES: List<String> = listOf(
+        "text", "doc_title", "paragraph_title", "table",
+        "display_formula", "inline_formula", "chart", "seal", "image",
+        "abstract", "algorithm", "aside_text", "figure_title", "footnote",
+        "formula_number", "reference", "reference_content", "vertical_text",
+        "header", "footer", "number", "content",
+        "header_image", "footer_image", "vision_footnote",
+        LayoutRules.WHOLE_PAGE,
+    )
+
+    fun describe(label: String): String = when (label) {
+        "text" -> "Read as plain text"
+        "doc_title" -> "Read as a top-level heading"
+        "paragraph_title" -> "Read as a sub-heading"
+        "table" -> "Read as a table and convert to Markdown"
+        "display_formula" -> "Read as a block formula"
+        "inline_formula" -> "Read as an inline formula"
+        "chart" -> "Read as a chart"
+        "seal" -> "Read as a stamp or seal"
+        LayoutRules.WHOLE_PAGE -> "Read the whole page in one pass"
+        in LayoutRules.IMAGE_LABELS -> "Keep as an image, do not read"
+        in LayoutRules.FURNITURE -> "Page furniture: short budget, off by default"
+        else -> "Read as plain text"
+    }
+}
+
+/**
  * Which region to read next.
  *
  * A scan rather than a fixed list, and that is the whole point: it is re-evaluated
@@ -155,6 +191,45 @@ object LayoutHitTest {
      * [captionBand] is the caption height in source-image pixels. It is capped at
      * half the box height so a short box does not become entirely unclickable.
      */
+    /**
+     * Zoom and pan that frames one box, for "tap a row to see its region".
+     *
+     * Returns [scale, translationX, translationY] for the same centre-pivoted
+     * graphicsLayer that [imagePoint] inverts, or null when the view is not
+     * measured yet. [margin] leaves breathing room so the box is not flush
+     * against the edges.
+     */
+    fun frameBox(
+        box: LayoutBox,
+        pageW: Int,
+        pageH: Int,
+        viewW: Float,
+        viewH: Float,
+        maxScale: Float = 8f,
+        margin: Float = 0.65f,
+    ): FloatArray? {
+        if (viewW <= 0f || viewH <= 0f || pageW <= 0 || pageH <= 0) return null
+        val fit = minOf(viewW / pageW, viewH / pageH)
+        if (fit <= 0f) return null
+        val bw = box.width * fit
+        val bh = box.height * fit
+        if (bw <= 0f || bh <= 0f) return floatArrayOf(1f, 0f, 0f)
+        val scale = (minOf(viewW / bw, viewH / bh) * margin).coerceIn(1f, maxScale)
+        val dx = (viewW - pageW * fit) / 2f
+        val dy = (viewH - pageH * fit) / 2f
+        // Box centre in the untransformed view space.
+        val lx = dx + (box.left + box.right) / 2f * fit
+        val ly = dy + (box.top + box.bottom) / 2f * fit
+        val cx = viewW / 2f
+        val cy = viewH / 2f
+        // screen = c + (local - c) * scale + t; asking for screen == c gives this.
+        val mx = (scale - 1f) * cx
+        val my = (scale - 1f) * cy
+        val tx = (-(lx - cx) * scale).coerceIn(-mx, mx)
+        val ty = (-(ly - cy) * scale).coerceIn(-my, my)
+        return floatArrayOf(scale, tx, ty)
+    }
+
     fun hit(
         candidates: List<LayoutCandidate>,
         x: Float,
@@ -230,6 +305,27 @@ object LayoutRules {
  * already read, and restoring it without reading the page again.
  */
 object MarkdownAssembly {
+
+    /**
+     * A one-line preview of a region's text for its row in the layout list, so a
+     * read region can be identified without leaving the tab.
+     *
+     * Markdown scaffolding is stripped because a row showing `$$` or `![Figure](…)`
+     * tells the user nothing. An image region has no text, so it says so.
+     */
+    fun snippet(block: String, max: Int = 90): String {
+        val t = block.trim()
+        if (t.isEmpty()) return ""
+        if (t.startsWith("![")) return "figure"
+        val plain = t
+            .replace(Regex("^#{1,6}\\s*"), "")
+            .replace("$$", "")
+            .replace("**", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (plain.isEmpty()) return ""
+        return if (plain.length <= max) plain else plain.take((max - 1).coerceAtLeast(1)) + "…"
+    }
 
     fun page(
         page: LayoutPage,

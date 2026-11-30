@@ -58,6 +58,8 @@ sealed interface LayoutEdit {
     data class MoveRegion(val pageIndex: Int, val from: Int, val to: Int) : LayoutEdit
     data class MovePage(val from: Int, val to: Int) : LayoutEdit
     data class RemovePage(val pageIndex: Int) : LayoutEdit
+    data class RemoveRegion(val pageIndex: Int, val id: Int) : LayoutEdit
+    data class SetType(val pageIndex: Int, val id: Int, val label: String) : LayoutEdit
 
     fun describe(): String = when (this) {
         is Toggle -> "change which regions are included"
@@ -65,6 +67,8 @@ sealed interface LayoutEdit {
         is MoveRegion -> "reorder regions"
         is MovePage -> "reorder pages"
         is RemovePage -> "remove a page"
+        is RemoveRegion -> "remove a region"
+        is SetType -> "change a region's type and read it again"
     }
 }
 
@@ -96,6 +100,10 @@ data class UiState(
     val enabledRegions: Map<Int, Boolean> = emptyMap(),
     /** Regions already read, so the tab can show read vs queued. */
     val readRegions: Set<Int> = emptySet(),
+    /** First words of each read region, shown on its row. */
+    val regionSnippets: Map<Int, String> = emptyMap(),
+    /** Source page index the layout tab is showing; -1 means the first. */
+    val selectedPage: Int = -1,
     /** Regions asked for but not yet read. Survives the end of a run. */
     val queuedRegions: Set<Int> = emptySet(),
     val failedRegions: Set<Int> = emptySet(),
@@ -470,8 +478,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         readCount++
         regionBlocks[c.id] = result.block
+        val snippet = MarkdownAssembly.snippet(result.block)
         _ui.update {
             it.copy(
+                regionSnippets = it.regionSnippets + (c.id to snippet),
                 readRegions = it.readRegions + c.id,
                 queuedRegions = it.queuedRegions - c.id,
                 failedRegions = if (result.failed) it.failedRegions + c.id else it.failedRegions,
@@ -661,6 +671,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(layoutPages = Reorder.move(it.layoutPages, edit.from, edit.to)) }
             }
 
+            is LayoutEdit.RemoveRegion -> {
+                regionBlocks.remove(edit.id)
+                _ui.update { st ->
+                    val i = st.layoutPages.indexOfFirst { it.pageIndex == edit.pageIndex }
+                    if (i < 0) return@update st
+                    val p = st.layoutPages[i]
+                    val kept = p.candidates.filterNot { it.id == edit.id }
+                    st.copy(
+                        layoutPages = st.layoutPages.toMutableList()
+                            .also { it[i] = p.withCandidates(kept) },
+                        enabledRegions = st.enabledRegions - edit.id,
+                        queuedRegions = st.queuedRegions - edit.id,
+                        readRegions = st.readRegions - edit.id,
+                        failedRegions = st.failedRegions - edit.id,
+                        regionSnippets = st.regionSnippets - edit.id,
+                    )
+                }
+            }
+
+            is LayoutEdit.SetType -> {
+                // The label picks the task, the budget and the renderer, so the
+                // old block is wrong for the new type: drop it and read again.
+                regionBlocks.remove(edit.id)
+                _ui.update { st ->
+                    val i = st.layoutPages.indexOfFirst { it.pageIndex == edit.pageIndex }
+                    if (i < 0) return@update st
+                    val p = st.layoutPages[i]
+                    val retyped = p.candidates.map {
+                        if (it.id == edit.id) it.copy(label = edit.label) else it
+                    }
+                    val on = st.enabledRegions[edit.id] ?: false
+                    st.copy(
+                        layoutPages = st.layoutPages.toMutableList()
+                            .also { it[i] = p.withCandidates(retyped) },
+                        readRegions = st.readRegions - edit.id,
+                        failedRegions = st.failedRegions - edit.id,
+                        regionSnippets = st.regionSnippets - edit.id,
+                        queuedRegions = if (on) st.queuedRegions + edit.id else st.queuedRegions,
+                    )
+                }
+                wake.trySend(Unit)
+            }
+
             is LayoutEdit.RemovePage -> {
                 _ui.update { st ->
                     val page = st.layoutPages.firstOrNull { it.pageIndex == edit.pageIndex }
@@ -672,6 +725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         queuedRegions = st.queuedRegions - ids,
                         readRegions = st.readRegions - ids,
                         failedRegions = st.failedRegions - ids,
+                        regionSnippets = st.regionSnippets - ids,
                     )
                 }
                 wake.trySend(Unit)
@@ -694,6 +748,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun moveRegion(pageIndex: Int, from: Int, to: Int) = requestEdit(LayoutEdit.MoveRegion(pageIndex, from, to))
     fun movePage(from: Int, to: Int) = requestEdit(LayoutEdit.MovePage(from, to))
     fun removePage(pageIndex: Int) = requestEdit(LayoutEdit.RemovePage(pageIndex))
+    fun removeRegion(pageIndex: Int, id: Int) = requestEdit(LayoutEdit.RemoveRegion(pageIndex, id))
+    fun setRegionType(pageIndex: Int, id: Int, label: String) =
+        requestEdit(LayoutEdit.SetType(pageIndex, id, label))
+
+    /** Which page the layout tab shows. Survives reordering because it is an identity. */
+    fun setLayoutPage(pageIndex: Int) { _ui.update { it.copy(selectedPage = pageIndex) } }
 
     fun setTab(tab: ResultTab) { _ui.update { it.copy(tab = tab) } }
 

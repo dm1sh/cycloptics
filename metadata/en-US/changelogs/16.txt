@@ -1,0 +1,18 @@
+Change a region's type, reorder pages by their tabs, and see what each region read.
+
+Long-press a rectangle in the preview, or its row in the list, to change its type.
+All 25 layout classes are offered, each with a note on what it does. The type
+picks the reading task and the rendering, so retyping a table the detector called
+text turns a paragraph of table tokens into a real Markdown table. The region is
+read again after a type change.
+
+Pages are tabs again. Hold a tab label and drag sideways to reorder pages; tap to
+switch; the cross removes the page. Pending pages appear as tabs from the start.
+
+Region rows now have a cross to remove them, and the row itself moves with your
+finger while you drag its handle. A single tap on a row scrolls to the preview
+and zooms to that rectangle. Once a region has been read, its row shows the
+beginning of its text.
+
+The caption shadow on skipped regions is smaller, so de-emphasised labels no
+longer smudge.
