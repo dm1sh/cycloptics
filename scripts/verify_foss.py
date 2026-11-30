@@ -4,7 +4,8 @@
 Checks, in order:
   1. no prebuilt binaries are committed (except the Gradle wrapper, whose
      SHA-256 is pinned to Gradle's published checksum);
-  2. the source manifest requests no INTERNET / CAMERA / storage permission;
+  2. the source manifest requests no INTERNET / CAMERA / storage permission
+     (naming one with tools:node="remove" is allowed -- that strips it);
   3. no proprietary repository or tracking dependency sneaks into Gradle;
   4. the native dependencies are submodules, not vendored blobs;
   5. Fastlane metadata exists and is within F-Droid's length limits.
@@ -21,6 +22,7 @@ import hashlib
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,9 +85,34 @@ def check_manifest(path: Path, problems: list[str], merged: bool) -> None:
         fail(f"manifest not found: {path}", problems)
         return
     text = path.read_text(encoding="utf-8", errors="replace")
-    for perm in sorted(FORBIDDEN_PERMISSIONS):
-        if perm in text:
-            fail(f"{'merged ' if merged else ''}manifest declares {perm}", problems)
+    prefix = "merged " if merged else ""
+
+    # Parse the elements rather than grepping the text: the source manifest
+    # legitimately *names* INTERNET and ACCESS_NETWORK_STATE in order to strip
+    # them from the merge (tools:node="remove"), and a substring scan cannot
+    # tell that apart from requesting them.
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        fail(f"{prefix}manifest is not well-formed XML: {exc}", problems)
+        return
+
+    android_ns = "http://schemas.android.com/apk/res/android"
+    tools_ns = "http://schemas.android.com/tools"
+    for tag in ("uses-permission", "uses-permission-sdk-23"):
+        for el in root.iter(tag):
+            name = el.get(f"{{{android_ns}}}name", "")
+            if name not in FORBIDDEN_PERMISSIONS:
+                continue
+            node = el.get(f"{{{tools_ns}}}node", "")
+            if not merged and node in ("remove", "removeAll"):
+                continue  # explicitly stripped from the merge
+            fail(f"{prefix}manifest declares {name}", problems)
+
+    if not merged:
+        # A removal is only meaningful if the permission is actually merged in
+        # by someone; the merged-manifest check in CI is the authoritative one.
+        return
     if merged:
         # A dependency could quietly add a network-capable provider or service.
         for marker in ("com.google.firebase", "com.crashlytics", "com.google.android.gms"):
