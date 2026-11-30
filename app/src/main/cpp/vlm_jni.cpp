@@ -24,14 +24,86 @@
 #include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <mutex>
 
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 
 #define TAG "cycloptics.vlm"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+// Logcat is not a reliable place to keep diagnostics: once the native code was
+// optimised, the encoder logged faster than logd would accept and a device
+// capture came back with zero app lines and 521 records dropped. Everything here
+// therefore also goes to a file the app owns and the user can hand over.
+namespace cycloptics_diag {
+
+inline std::mutex & log_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+inline FILE * & log_file() {
+    static FILE * f = nullptr;
+    return f;
+}
+
+inline void append(const char * tag, const char * text) {
+    std::lock_guard<std::mutex> guard(log_mutex());
+    FILE * f = log_file();
+    if (!f) return;
+    struct timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm{};
+    localtime_r(&ts.tv_sec, &tm);
+    // One fprintf per record: the file is opened append-mode, so a single small
+    // write stays atomic against the Kotlin writer on the same path.
+    fprintf(f, "%02d-%02d %02d:%02d:%02d.%03ld I %s: %s",
+            tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+            ts.tv_nsec / 1000000, tag, text);
+    if (text[0] && text[strlen(text) - 1] != '\n') fputc('\n', f);
+    fflush(f);
+}
+
+inline void open(const char * path) {
+    std::lock_guard<std::mutex> guard(log_mutex());
+    if (log_file()) fclose(log_file());
+    log_file() = fopen(path, "a");
+}
+
+inline void vlogf(int prio, const char * fmt, va_list ap) {
+    char buf[2048];
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    __android_log_write(prio, TAG, buf);
+    append(TAG, buf);
+}
+
+inline void logf(int prio, const char * fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vlogf(prio, fmt, ap);
+    va_end(ap);
+}
+
+// llama.cpp and mtmd hand over already-formatted text, often a line at a time.
+inline void llama_sink(ggml_log_level level, const char * text, void *) {
+    if (!text) return;
+    int prio = ANDROID_LOG_INFO;
+    if (level == GGML_LOG_LEVEL_ERROR) prio = ANDROID_LOG_ERROR;
+    else if (level == GGML_LOG_LEVEL_WARN) prio = ANDROID_LOG_WARN;
+    else if (level == GGML_LOG_LEVEL_DEBUG) prio = ANDROID_LOG_DEBUG;
+    __android_log_write(prio, "cycloptics.llama", text);
+    append("cycloptics.llama", text);
+}
+
+} // namespace cycloptics_diag
+
+#define LOGI(...) cycloptics_diag::logf(ANDROID_LOG_INFO,  __VA_ARGS__)
+#define LOGE(...) cycloptics_diag::logf(ANDROID_LOG_ERROR, __VA_ARGS__)
 
 namespace {
 
@@ -173,14 +245,24 @@ extern "C" {
 
 JNIEXPORT void JNICALL
 Java_org_cycloptics_app_engine_VlmBridge_nativeInitLogging(JNIEnv *, jclass) {
-    llama_log_set(llama_log_to_logcat, nullptr);
+    llama_log_set(cycloptics_diag::llama_sink, nullptr);
     // mtmd-helper.cpp keeps its OWN logger (mtmd-helper-common.h), defaulting to
     // fputs(stderr), and mtmd_log_set() does not touch it. On Android stderr goes
     // nowhere, so the helper's "image slice encoded in N ms" and every decode
     // error were silently discarded -- which is why a stalled run showed no
     // cause. mtmd_helper_log_set() sets both loggers.
-    mtmd_helper_log_set(llama_log_to_logcat, nullptr);
+    mtmd_helper_log_set(cycloptics_diag::llama_sink, nullptr);
     llama_backend_init();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_cycloptics_app_engine_VlmBridge_nativeSetLogFile(JNIEnv * env, jclass, jstring path_) {
+    if (!path_) return JNI_FALSE;
+    const char * c = env->GetStringUTFChars(path_, nullptr);
+    if (!c) return JNI_FALSE;
+    cycloptics_diag::open(c);
+    env->ReleaseStringUTFChars(path_, c);
+    return cycloptics_diag::log_file() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

@@ -17,6 +17,7 @@ import org.cycloptics.app.data.AppSettings
 import org.cycloptics.app.data.ModelSet
 import org.cycloptics.app.data.ModelStore
 import org.cycloptics.app.data.SettingsRepository
+import org.cycloptics.app.engine.DiagLog
 import org.cycloptics.app.engine.OcrEngine
 import org.cycloptics.app.input.PageSource
 import org.cycloptics.app.input.PageSources
@@ -191,6 +192,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val pages = ArrayList<String>(total)
                 var regionTotal = 0
                 var fallbacks = 0
+                var failedTotal = 0
+                var firstFailure: String? = null
                 for (p in 0 until total) {
                     _ui.value = _ui.value.copy(pageDone = p, status = "Rendering page ${p + 1} of $total…")
                     val bitmap = source.render(p, cfg.maxPageEdge)
@@ -205,6 +208,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                     bitmap.recycle()
                     regionTotal += outcome.regionCount
+                    failedTotal += outcome.failedRegions
+                    if (firstFailure == null) firstFailure = outcome.firstFailure
                     if (outcome.usedFallback) fallbacks++
                     pages += if (total > 1) {
                         "<!-- page ${p + 1} -->\n\n${outcome.markdown}"
@@ -219,9 +224,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 val secs = (System.currentTimeMillis() - started) / 1000.0
                 if (epoch != runEpoch) return@launch
+                val produced = pages.joinToString("\n\n---\n\n").trim()
+                // An empty document with no explanation is the worst outcome: the
+                // user cannot tell a failure from a blank page. Say what happened
+                // and where the evidence is.
+                val emptyReason = if (produced.isEmpty()) {
+                    buildString {
+                        append("Nothing was recognised. ")
+                        if (failedTotal > 0) {
+                            append("$failedTotal of $regionTotal regions failed")
+                            firstFailure?.let { append(": ").append(it) }
+                            append(". ")
+                        } else if (regionTotal == 0) {
+                            append("No text regions were found on the page. ")
+                        } else {
+                            append("Every region came back empty. ")
+                        }
+                        append("Save the diagnostic log from Settings and share it for analysis.")
+                    }
+                } else null
+                if (emptyReason != null) {
+                    DiagLog.w("MainViewModel", emptyReason)
+                }
                 _ui.value = _ui.value.copy(
                     running = false,
-                    status = "Done",
+                    status = if (emptyReason != null) "Nothing recognised" else "Done",
+                    error = emptyReason,
                     markdown = pages.joinToString("\n\n---\n\n"),
                     stats = buildString {
                         append("$total page${if (total == 1) "" else "s"} · $regionTotal regions · ")
@@ -281,6 +309,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun exportMarkdown(): String {
         val state = _ui.value
         return if (settings.value.embedFigures) state.images.embed(state.markdown) else state.markdown
+    }
+
+    /** Writes the diagnostic log where the user chose. See DiagLog for why. */
+    fun saveLogTo(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bytes = DiagLog.exportTo(getApplication(), uri)
+                _ui.value = _ui.value.copy(
+                    notice = "Saved ${bytes / 1024} kB of diagnostic log.",
+                )
+            } catch (t: Throwable) {
+                _ui.value = _ui.value.copy(error = "Could not save the log: ${t.message}")
+            }
+        }
     }
 
     fun saveTo(uri: Uri) {

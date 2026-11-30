@@ -1,7 +1,6 @@
 package org.cycloptics.app.engine
 
 import android.graphics.Bitmap
-import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -141,12 +140,12 @@ object LiteRtLmEngine {
             } else if (conv != null) {
                 // Deliberately leaked. Closing here is the documented way to turn
                 // a stall into a SIGSEGV, so the conversation is dropped instead.
-                Log.w(TAG, "conversation did not stop; leaving it unclosed to avoid a native crash")
+                DiagLog.w(TAG, "conversation did not stop; leaving it unclosed to avoid a native crash")
             }
 
             val elapsed = System.currentTimeMillis() - started
             val out = synchronized(text) { text.toString() }
-            Log.i(TAG, "recognize task=$task in ${elapsed}ms, ${out.length} chars, backend=$backendLabel")
+            DiagLog.i(TAG, "recognize task=$task in ${elapsed}ms, ${out.length} chars, backend=$backendLabel")
 
             failure?.let { throw asRecognizeError(it) }
             if (cancelRequested) throw CancellationException("(cancelled)")
@@ -227,7 +226,7 @@ object LiteRtLmEngine {
         cacheDir: File,
     ): Session {
         val choice = LiteRtLmPolicy.resolve(variant, preference)
-        Log.i(TAG, "open: ${LiteRtLmPolicy.explain(variant, preference)}")
+        DiagLog.i(TAG, "open: ${LiteRtLmPolicy.explain(variant, preference)}")
 
         cacheDir.mkdirs()
         val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -252,12 +251,12 @@ object LiteRtLmEngine {
                         .also { it.initialize() }
                 }.get()
                 val label = if (index == 0) attempt.label else "${attempt.label} (GPU fallback)"
-                Log.i(TAG, "initialized in ${System.currentTimeMillis() - started}ms on $label")
+                DiagLog.i(TAG, "initialized in ${System.currentTimeMillis() - started}ms on $label")
                 return Session(engine, executor, maxOutputTokens, deadlineMs, label)
             } catch (t: Throwable) {
                 val cause = t.cause ?: t
                 lastFailure = cause
-                Log.w(TAG, "init on ${attempt.label} failed: ${cause.message ?: cause.javaClass.simpleName}")
+                DiagLog.w(TAG, "init on ${attempt.label} failed: ${cause.message ?: cause.javaClass.simpleName}")
             }
         }
         executor.shutdown()

@@ -43,6 +43,7 @@ fun SettingsScreen(
     onUnload: () -> Unit,
     cachedBytes: Long,
     onClearCached: () -> Unit,
+    onSaveLog: () -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -114,6 +115,21 @@ fun SettingsScreen(
                 checked = settings.keepModelLoaded,
             ) { v -> onChange { it.copy(keepModelLoaded = v) } }
 
+            Text(
+                "Diagnostics",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                "Cycloptics keeps its own log file, because Android discards log output " +
+                    "when it arrives in a burst — which is exactly what happens during " +
+                    "recognition. If a page comes back empty, save this and share it.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(onClick = onSaveLog, modifier = Modifier.fillMaxWidth()) {
+                Text("Save diagnostic log")
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text(
                 "LiteRT-LM recognizer",
                 style = MaterialTheme.typography.titleSmall,

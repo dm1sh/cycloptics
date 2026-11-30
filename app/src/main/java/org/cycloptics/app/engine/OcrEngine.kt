@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Process
-import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -25,6 +24,10 @@ data class PageOutcome(
     val regionCount: Int,
     val elapsedMs: Long,
     val usedFallback: Boolean,
+    /** Regions that threw, as opposed to regions that read nothing. */
+    val failedRegions: Int = 0,
+    /** First failure message, so the UI can explain an empty result. */
+    val firstFailure: String? = null,
 )
 
 /**
@@ -62,7 +65,7 @@ class OcrEngine(
 
         // Refuse before touching native code if the CPU cannot run this build.
         CpuFeatures.requireSupported()
-        Log.i(TAG, "cpu: ${CpuFeatures.describe()}")
+        DiagLog.i(TAG, "cpu: ${CpuFeatures.describe()}")
 
         // The native loaders need real paths, so each pick is copied into our
         // own cache once and reused after that. See ModelFiles for why a SAF
@@ -78,7 +81,7 @@ class OcrEngine(
             // Read the variant from the staged bytes rather than the stored label,
             // so a replaced file cannot leave a stale backend decision behind.
             val info = LiteRtLmHeader.read(f)
-            Log.i(TAG, "bundle: ${info.describe()}")
+            DiagLog.i(TAG, "bundle: ${info.describe()}")
             onStatus("Loading recognizer (${LiteRtLmPolicy.resolve(info.variant, settings.liteRtBackend).label})…")
             raiseWorkerPriority("liteRtLmOpen")
             vlm = LiteRtLmEngine.open(
@@ -149,7 +152,7 @@ class OcrEngine(
         val tid = Process.myTid()
         val before = Process.getThreadPriority(tid)
         Process.setThreadPriority(tid, Process.THREAD_PRIORITY_FOREGROUND)
-        Log.i(TAG, "priority[$where] tid=$tid $before -> ${Process.getThreadPriority(tid)}")
+        DiagLog.i(TAG, "priority[$where] tid=$tid $before -> ${Process.getThreadPriority(tid)}")
     }
 
     suspend fun recognizePage(
@@ -177,7 +180,7 @@ class OcrEngine(
         val usable = strict.ifEmpty {
             regions.filter { !(settings.dropPageFurniture && it.label in FURNITURE) }
         }
-        Log.i(TAG, "layout: ${page.width}x${page.height} -> ${regions.size} regions, " +
+        DiagLog.i(TAG, "layout: ${page.width}x${page.height} -> ${regions.size} regions, " +
             "${usable.size} usable in ${System.currentTimeMillis() - tLayout}ms " +
             "[${regions.joinToString { "${it.label}:${"%.2f".format(it.score)}" }}]")
 
@@ -195,11 +198,15 @@ class OcrEngine(
                 regionCount = 0,
                 elapsedMs = System.currentTimeMillis() - started,
                 usedFallback = true,
+                failedRegions = 0,
+                firstFailure = null,
             )
         }
 
         val parts = ArrayList<String>(usable.size)
         var figureIndex = 0
+        var failures = 0
+        var firstFailure: String? = null
         usable.forEachIndexed { i, region ->
             currentCoroutineContext().ensureActive()
             onRegionProgress(i, usable.size)
@@ -217,7 +224,7 @@ class OcrEngine(
             val crop = prepareCrop(page, region.box)
             val task = taskFor(region.label)
             val tRegion = System.currentTimeMillis()
-            Log.i(TAG, "region ${i + 1}/${usable.size} ${region.label} " +
+            DiagLog.i(TAG, "region ${i + 1}/${usable.size} ${region.label} " +
                 "box=${region.box.width().toInt()}x${region.box.height().toInt()} " +
                 "crop=${crop.width}x${crop.height} task=$task")
             val raw = try {
@@ -225,12 +232,14 @@ class OcrEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "region ${region.label} failed: ${e.message}")
+                failures++
+                if (firstFailure == null) firstFailure = e.message ?: e.javaClass.simpleName
+                DiagLog.w(TAG, "region ${region.label} failed: ${e.message}")
                 ""
             } finally {
                 if (crop !== page) crop.recycle()
             }
-            Log.i(TAG, "region ${i + 1} done in ${System.currentTimeMillis() - tRegion}ms, " +
+            DiagLog.i(TAG, "region ${i + 1} done in ${System.currentTimeMillis() - tRegion}ms, " +
                 "${raw.length} chars")
             val block = render(region.label, raw)
             if (block.isNotBlank()) parts += block
@@ -242,6 +251,8 @@ class OcrEngine(
             regionCount = usable.size,
             elapsedMs = System.currentTimeMillis() - started,
             usedFallback = false,
+            failedRegions = failures,
+            firstFailure = firstFailure,
         )
     }
 
@@ -293,7 +304,7 @@ class OcrEngine(
             true,
         )
         if (out !== capped && capped !== page) capped.recycle()
-        Log.i(TAG, "fallback: ${page.width}x${page.height} -> ${out.width}x${out.height}")
+        DiagLog.i(TAG, "fallback: ${page.width}x${page.height} -> ${out.width}x${out.height}")
         return out
     }
 

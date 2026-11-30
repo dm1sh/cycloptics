@@ -78,6 +78,10 @@ fun CyclopticsApp(vm: MainViewModel) {
         ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri -> uri?.let(vm::saveTo) }
 
+    val saveLog = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri -> uri?.let(vm::saveLogTo) }
+
     LaunchedEffect(state.notice) {
         state.notice?.let {
             snackbar.showSnackbar(it)
@@ -159,6 +163,7 @@ fun CyclopticsApp(vm: MainViewModel) {
                             onUnload = vm::releaseEngine,
                             cachedBytes = cachedBytes,
                             onClearCached = vm::clearPreparedModels,
+                            onSaveLog = { saveLog.launch("cycloptics-log.txt") },
                             onBack = { vm.navigate(Screen.HOME) },
                         )
 

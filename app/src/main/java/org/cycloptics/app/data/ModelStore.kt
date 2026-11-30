@@ -8,7 +8,7 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import android.util.Log
+import org.cycloptics.app.engine.DiagLog
 import org.cycloptics.app.engine.GgufProbe
 import org.cycloptics.app.engine.LiteRtLmHeader
 import org.cycloptics.app.engine.LiteRtLmPolicy
@@ -150,7 +150,7 @@ class ModelStore(private val context: Context) {
                 warning = e.message
                 null
             } catch (e: IOException) {
-                warning = "Could not read ${'$'}name: ${'$'}{e.message}"
+                warning = "Could not read " + name + ": " + e.message
                 null
             }
             if (info == null) {
@@ -165,7 +165,7 @@ class ModelStore(private val context: Context) {
                     append(" decoder · ").append(backend.label)
                     append(" · litertlm ").append(info.version)
                 }
-                Log.i("ModelStore", "litertlm pick: ${'$'}{info.describe()}")
+                DiagLog.i("ModelStore", "litertlm pick: " + info.describe())
                 warning = when {
                     !info.hasVision ->
                         "This bundle has no vision encoder, so it cannot read images. " +
