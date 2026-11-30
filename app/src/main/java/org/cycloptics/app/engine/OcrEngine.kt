@@ -40,15 +40,18 @@ class OcrEngine(
 ) : Closeable {
 
     private var layout: LayoutAnalyzer? = null
-    private var vlm: VlmBridge.Session? = null
+    private var vlm: Recognizer? = null
 
     val isLoaded: Boolean get() = layout != null && vlm != null
 
     suspend fun ensureLoaded(onStatus: (String) -> Unit) {
         if (isLoaded) return
         val layoutEntry = models.layout ?: throw OcrException("No layout model selected.")
-        val textEntry = models.text ?: throw OcrException("No recognizer decoder selected.")
-        val mmprojEntry = models.mmproj ?: throw OcrException("No vision tower (mmproj) selected.")
+        val bundleEntry = models.litertlm
+        if (bundleEntry == null) {
+            if (models.text == null) throw OcrException("No recognizer decoder selected.")
+            if (models.mmproj == null) throw OcrException("No vision tower (mmproj) selected.")
+        }
 
         // Android confines THREAD_PRIORITY_BACKGROUND threads to the "background"
         // cpuset, which is little-cores-only, and a thread inherits that group from
@@ -70,7 +73,27 @@ class OcrEngine(
             layout = LayoutAnalyzer.create(f.absolutePath, settings.threads, settings.useNnapi)
         }
 
-        if (vlm == null) {
+        if (vlm == null && bundleEntry != null) {
+            val f = stage(ModelSlot.LITERTLM, bundleEntry, "recognizer bundle", onStatus)
+            // Read the variant from the staged bytes rather than the stored label,
+            // so a replaced file cannot leave a stale backend decision behind.
+            val info = LiteRtLmHeader.read(f)
+            Log.i(TAG, "bundle: ${info.describe()}")
+            onStatus("Loading recognizer (${LiteRtLmPolicy.resolve(info.variant, settings.liteRtBackend).label})…")
+            raiseWorkerPriority("liteRtLmOpen")
+            vlm = LiteRtLmEngine.open(
+                modelPath = f.absolutePath,
+                variant = info.variant,
+                preference = settings.liteRtBackend,
+                threads = settings.threads,
+                maxNumTokens = settings.contextSize,
+                maxOutputTokens = settings.maxNewTokens,
+                deadlineMs = REGION_DEADLINE_MS,
+                cacheDir = java.io.File(context.cacheDir, "litertlm"),
+            )
+        } else if (vlm == null) {
+            val textEntry = models.text ?: throw OcrException("No recognizer decoder selected.")
+            val mmprojEntry = models.mmproj ?: throw OcrException("No vision tower (mmproj) selected.")
             val t = stage(ModelSlot.VLM_TEXT, textEntry, "recognizer decoder", onStatus)
             val m = stage(ModelSlot.VLM_MMPROJ, mmprojEntry, "vision tower", onStatus)
             onStatus("Loading recognizer (this can take a while)…")
@@ -334,6 +357,8 @@ class OcrEngine(
         private const val FALLBACK_MAX_PIXELS = 600_000L
         private const val RELAXED_THRESHOLD = 0.3f
         private const val MIN_CROP_EDGE = 48
+        // Matches the native llama.cpp deadline so both engines fail the same way.
+        private const val REGION_DEADLINE_MS = 60_000L
 
         private val FURNITURE = setOf("header", "footer", "number", "content")
         private val IMAGE_LABELS = setOf("image", "header_image", "footer_image", "vision_footnote")

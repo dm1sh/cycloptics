@@ -60,14 +60,14 @@ object VlmBridge {
         const val SPOTTING = "Spotting:"
     }
 
-    class Session internal constructor(private var handle: Long) : Closeable {
+    class Session internal constructor(private var handle: Long) : Recognizer {
         val isOpen: Boolean get() = handle != 0L
 
         /**
          * @param bitmap an RGB page crop; converted to packed RGB888 here so the
          *   native side never has to touch Android graphics classes.
          */
-        fun recognize(bitmap: Bitmap, task: String, maxTokens: Int): String {
+        override fun recognize(bitmap: Bitmap, task: String, maxTokens: Int): String {
             val h = handle
             check(h != 0L) { "Session is closed" }
             val w = bitmap.width
@@ -85,7 +85,7 @@ object VlmBridge {
                 ?: throw VlmException(nativeLastError().ifBlank { "Recognition failed" })
         }
 
-        fun cancel() {
+        override fun cancel() {
             handle.takeIf { it != 0L }?.let { nativeCancel(it) }
         }
 

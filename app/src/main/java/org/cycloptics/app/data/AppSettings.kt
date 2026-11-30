@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.cycloptics.app.engine.LiteRtLmPolicy
 
 data class AppSettings(
     val threads: Int = defaultThreads(),
@@ -25,6 +26,8 @@ data class AppSettings(
     val maxPageEdge: Int = 2200,
     val dynamicColor: Boolean = true,
     val keepModelLoaded: Boolean = true,
+    // AUTO follows the bundle: int8 -> CPU, fp16 -> GPU. See LiteRtLmPolicy.
+    val liteRtBackend: LiteRtLmPolicy.Preference = LiteRtLmPolicy.Preference.AUTO,
 ) {
     companion object {
         /**
@@ -62,6 +65,9 @@ class SettingsRepository(context: Context) {
             maxPageEdge = prefs.getInt("maxPageEdge", d.maxPageEdge),
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             keepModelLoaded = prefs.getBoolean("keepModelLoaded", d.keepModelLoaded),
+            liteRtBackend = runCatching {
+                LiteRtLmPolicy.Preference.valueOf(prefs.getString("liteRtBackend", null) ?: "")
+            }.getOrDefault(d.liteRtBackend),
         )
     }
 
@@ -83,6 +89,7 @@ class SettingsRepository(context: Context) {
             .putInt("maxPageEdge", next.maxPageEdge)
             .putBoolean("dynamicColor", next.dynamicColor)
             .putBoolean("keepModelLoaded", next.keepModelLoaded)
+            .putString("liteRtBackend", next.liteRtBackend.name)
             .apply()
     }
 }

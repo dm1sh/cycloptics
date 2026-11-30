@@ -41,6 +41,7 @@ truncate -s 1390542848 full-fp16.litertlm
 truncate -s 1040351232 full-int8.litertlm
 
 kotlinc app/src/main/java/org/cycloptics/app/engine/LiteRtLmHeader.kt \
+        app/src/main/java/org/cycloptics/app/engine/LiteRtLmPolicy.kt \
         tests/litertlm_header_check.kt -include-runtime -d check.jar
 java -jar check.jar full-fp16.litertlm full-int8.litertlm
 ```
@@ -54,3 +55,26 @@ Measured, and the basis of the detector:
 
 Both are format version 1.9.0 with a 1080-byte header, so detection reads about
 a kilobyte regardless of which file the user renamed to what.
+
+The check also asserts the consequence: int8 resolves to CPU, fp16 to GPU, and an
+explicit Settings override beats both. `LiteRtLmPolicy` is deliberately free of
+Android and LiteRT imports so this runs on a JVM.
+
+## Type-checking the LiteRT-LM engine on a workstation
+
+`LiteRtLmEngine` is the only file that touches the SDK, and the SDK ships Kotlin
+2.4.0 metadata. To check its API usage without an Android build, compile it
+against the AAR's own `classes.jar` with stubs for `android.graphics.Bitmap` and
+`android.util.Log`:
+
+```
+curl -sLO https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android/0.19.1/litertlm-android-0.19.1.aar
+unzip -p litertlm-android-0.19.1.aar classes.jar > litertlm-classes.jar
+kotlinc -classpath litertlm-classes.jar:coroutines-core-jvm.jar \
+    LiteRtLmEngine.kt LiteRtLmPolicy.kt LiteRtLmHeader.kt Recognizer.kt stubs.kt -d out
+```
+
+This caught nothing on the last run, which is the point: the signatures
+(`Backend.CPU(threadCount=...)`, `EngineConfig(visionBackend=...)`,
+`sendMessageAsync(Contents, MessageCallback)`, `Contents.of(vararg Content)`) were
+read out of the AAR with `javap` rather than guessed.

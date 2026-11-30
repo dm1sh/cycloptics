@@ -48,6 +48,7 @@ object ModelFiles {
     fun target(context: Context, slot: ModelSlot, entry: ModelEntry): File {
         val ext = when (slot) {
             ModelSlot.LAYOUT -> "onnx"
+            ModelSlot.LITERTLM -> "litertlm"
             else -> "gguf"
         }
         return File(dir(context), "${slot.name.lowercase()}-${key(entry)}.$ext")
@@ -126,13 +127,24 @@ object ModelFiles {
         }
     }
 
+    /**
+     * LiteRT-LM writes compiled weight caches next to the model — hundreds of
+     * megabytes for the CPU path — so they count as prepared copies too and are
+     * reclaimed by the same action.
+     */
+    private fun liteRtCacheDir(context: Context): File = File(context.cacheDir, "litertlm")
+
+    private fun bytesIn(dir: File): Long =
+        dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+
     fun cachedBytes(context: Context): Long =
-        dir(context).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        bytesIn(dir(context)) + bytesIn(liteRtCacheDir(context))
 
     /** Frees the prepared copies. The user's original files are untouched. */
     fun clear(context: Context): Long {
         val before = cachedBytes(context)
         dir(context).listFiles()?.forEach { runCatching { it.delete() } }
+        liteRtCacheDir(context).listFiles()?.forEach { runCatching { it.delete() } }
         return before
     }
 }

@@ -68,6 +68,17 @@ private val SOURCE_MMPROJ = ModelSource(
     "PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf", "882 MB",
 )
 
+// One bundle carries decoder + vision tower + tokenizer, so either of these
+// replaces the GGUF pair above. Both go in the same slot.
+private val SOURCE_LM_INT8 = ModelSource(
+    "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6_decoder_int8.litertlm", "1.04 GB",
+)
+private val SOURCE_LM_FP16 = ModelSource(
+    "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6.litertlm", "1.39 GB",
+)
+
+private data class NamedSource(val label: String, val source: ModelSource)
+
 @Composable
 fun ModelsScreen(
     models: ModelSet,
@@ -105,7 +116,8 @@ fun ModelsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "All three files together are about 1.31 GB.",
+                "Layout model plus either the two GGUF files (about 1.31 GB total) " +
+                    "or one LiteRT-LM bundle (1.17–1.52 GB total).",
                 style = MaterialTheme.typography.labelMedium,
             )
 
@@ -113,7 +125,7 @@ fun ModelsScreen(
                 slot = ModelSlot.LAYOUT,
                 entry = models.layout,
                 hint = "Stage 1 · layout detection · ONNX",
-                source = SOURCE_LAYOUT,
+                sources = listOf(NamedSource("ONNX export", SOURCE_LAYOUT)),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.LAYOUT) },
@@ -123,7 +135,7 @@ fun ModelsScreen(
                 slot = ModelSlot.VLM_TEXT,
                 entry = models.text,
                 hint = "Stage 2 · recognizer decoder · Q4_K_M (recommended)",
-                source = SOURCE_TEXT,
+                sources = listOf(NamedSource("Q4_K_M", SOURCE_TEXT)),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.VLM_TEXT) },
@@ -133,11 +145,37 @@ fun ModelsScreen(
                 slot = ModelSlot.VLM_MMPROJ,
                 entry = models.mmproj,
                 hint = "Stage 2 · recognizer vision tower · F16",
-                source = SOURCE_MMPROJ,
+                sources = listOf(NamedSource("F16", SOURCE_MMPROJ)),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.VLM_MMPROJ) },
                 onClear = { onClear(ModelSlot.VLM_MMPROJ) },
+            )
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("LiteRT-LM recognizer", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "An alternative recognizer for the same model. One .litertlm bundle holds " +
+                    "the decoder, vision tower and tokenizer, so it replaces both GGUF files " +
+                    "above — you still need the layout model. Pick either bundle into the same " +
+                    "slot: Cycloptics reads its header and runs the int8 build on CPU and the " +
+                    "fp16 build on GPU. Renaming the file does not confuse it. Clearing this " +
+                    "slot falls back to the GGUF pair.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ModelSlotCard(
+                slot = ModelSlot.LITERTLM,
+                entry = models.litertlm,
+                hint = "Stage 2 · either bundle · backend detected from the file",
+                sources = listOf(
+                    NamedSource("int8 · runs on CPU · smaller and faster on CPU", SOURCE_LM_INT8),
+                    NamedSource("fp16 · runs on GPU", SOURCE_LM_FP16),
+                ),
+                onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onOpen = { url -> openUrl(context, url) },
+                onPick = { onPick(ModelSlot.LITERTLM) },
+                onClear = { onClear(ModelSlot.LITERTLM) },
             )
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -187,7 +225,7 @@ private fun ModelSlotCard(
     slot: ModelSlot,
     entry: ModelEntry?,
     hint: String,
-    source: ModelSource,
+    sources: List<NamedSource>,
     onCopy: (String) -> Unit,
     onOpen: (String) -> Unit,
     onPick: () -> Unit,
@@ -201,35 +239,42 @@ private fun ModelSlotCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Column {
-                Text(
-                    source.repo,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    source.file,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                Text(
-                    "about ${source.approx}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextButton(onClick = { onOpen(source.pageUrl) }) { Text("Download page") }
-                TextButton(onClick = { onCopy(source.directUrl) }) {
-                    Icon(
-                        Icons.Filled.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.height(16.dp),
+            sources.forEach { named ->
+                Column {
+                    Text(
+                        named.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                    Text("  Copy link")
+                    Text(
+                        named.source.repo,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        named.source.file,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Text(
+                        "about ${named.source.approx}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(onClick = { onOpen(named.source.pageUrl) }) { Text("Download page") }
+                    TextButton(onClick = { onCopy(named.source.directUrl) }) {
+                        Icon(
+                            Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.height(16.dp),
+                        )
+                        Text("  Copy link")
+                    }
                 }
             }
             if (entry != null) {

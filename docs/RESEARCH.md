@@ -550,3 +550,79 @@ real command line alongside it, so intent and reality can be compared directly.
   optimisation and still to be diagnosed.
 * The preprocessor's minimum-area upscale means a 268×48 title costs as much as
   a full table. Worth revisiting once the kernels run at the right speed.
+
+## 12. LiteRT-LM as a second recognizer (v1.0.7)
+
+Kept **alongside** llama.cpp, not instead of it: §11 removed the performance
+argument for a rewrite, and the GGUF path stays the default until a device log
+says otherwise. A `.litertlm` bundle in the Models screen selects LiteRT-LM;
+clearing that slot falls back to the GGUF pair.
+
+### Detection is from the bytes, not the name
+
+`LiteRtLmHeader` reads the container header — 1080 bytes on both published
+bundles — and finds the `tf_lite_prefill_decode` section. Measured:
+
+| section | fp16 bundle | int8 bundle |
+|---|---|---|
+| `tf_lite_prefill_decode` | 725,540,096 B | 375,345,152 B |
+| the other seven | identical | identical |
+
+So a threshold at 550 MB separates them, and a renamed download still resolves.
+There is no quantisation key in `system_metadata` — only authors, a uuid and a
+timestamp — which is why the section table is the signal.
+
+Two entry points: `read(File)` for a staged path and `read(InputStream, fileBytes)`
+for the SAF picker, so identifying a 1.4 GB pick costs about a kilobyte of I/O and
+no staging. Both are verified against real headers on the JVM, along with the
+policy they feed (`tests/litertlm_header_check.kt`, 15 assertions).
+
+### Variant decides the backend
+
+`LiteRtLmPolicy`: int8 ⇒ CPU, fp16 ⇒ GPU, unknown ⇒ CPU. The int8 bundle
+quantises the decoder's 127 linears per output channel; those are CPU kernels, and
+the GPU delegate wants fp16 weights. Settings can force either, and the reason is
+always logged and shown rather than silently degraded.
+
+Vision follows the decoder so both halves share one delegate and one weight cache.
+`visionBackend = null` would disable image input entirely.
+
+### Three failure modes designed around
+
+1. **Closing a conversation during native work segfaults** in `liblitertlm_jni.so`.
+   Cancel uses `cancelProcess()`, then waits for `onDone`/`onError`, and only then
+   closes. If no terminal callback arrives within 15 s the conversation is
+   deliberately leaked rather than closed — a leak is recoverable, a SIGSEGV is not.
+2. **GPU init fails outright on some SoCs.** A GPU choice that cannot initialise
+   retries on CPU and labels the session "CPU (GPU fallback)".
+3. **Android 12+ hides vendor OpenCL unless declared.** The manifest now lists
+   `libOpenCL.so`, `libOpenCL-pixel.so` (Google Tensor — the Pixel 9 test device),
+   `libOpenCL-car.so` (Qualcomm) and `libvndksupport.so`, all `required="false"`.
+   Without these the delegate falls back silently and the UI would claim GPU while
+   running on CPU.
+
+A fresh conversation per crop, greedy sampling (`topK=1`, temperature 0), and the
+task prompt as text next to the image: PaddleOCR-VL is task-prompted and carrying
+history between regions degrades it.
+
+### API surface, read from the AAR
+
+Signatures were taken from `litertlm-android-0.19.1` with `javap`, not from memory:
+`Backend.CPU(threadCount: Int?)` (`numOfThreads` is deprecated),
+`EngineConfig(modelPath, backend, visionBackend, audioBackend, maxNumTokens,
+maxNumImages, cacheDir, ...)`, `Contents.of(vararg Content)`,
+`Content.ImageBytes(ByteArray)`, and
+`sendMessageAsync(Contents, MessageCallback, ...)`. `LiteRtLmEngine` type-checks
+against the AAR's own `classes.jar` on a workstation (tests/README.md).
+
+Version choice: **0.19.1**. The model card claims validation on 0.19.0–0.19.2, but
+0.19.2 was never published to Google Maven; 0.20.0 exists but is outside the
+validated range. Every version ≥ 0.18.1 requires `kotlin-reflect:2.4.0`, so the
+Kotlin bump to 2.4.0 was unavoidable — it landed separately in `676b0e0`.
+
+### Not yet measured
+
+No device run of this path exists. The published benchmarks in §10 were taken by
+the model authors on other hardware, and our own llama.cpp baseline in that
+section was `-O0` and must be re-taken. Until a log shows a region completing with
+text on this engine, treat it as unverified.

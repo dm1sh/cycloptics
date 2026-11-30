@@ -1,7 +1,7 @@
 package org.cycloptics.app.engine
 
 import java.io.File
-import java.io.RandomAccessFile
+import java.io.InputStream
 
 /**
  * Reads the `.litertlm` container header — enough to tell which PaddleOCR-VL
@@ -31,6 +31,9 @@ object LiteRtLmHeader {
     const val TYPE_TFLITE_WEIGHTS = 7
 
     private const val MAGIC = "LITERTLM"
+
+    /** Real bundles use 1080 bytes; refuse to allocate for a corrupt claim. */
+    private const val MAX_HEADER_BYTES = 8L * 1024 * 1024
 
     /**
      * Midway between the measured int8 (375 MB) and fp16 (726 MB) decoder
@@ -91,79 +94,92 @@ object LiteRtLmHeader {
      * Reads only the header. [file] must be a real path — LiteRT-LM opens models
      * by path, and so does this.
      */
-    fun read(file: File): Info {
-        RandomAccessFile(file, "r").use { raf ->
-            val total = raf.length()
-            if (total < 32) throw NotLiteRtLm("File is too short to be a .litertlm bundle.")
+    fun read(file: File): Info = file.inputStream().use { read(it, file.length()) }
 
-            val probe = ByteArray(16)
-            raf.readFully(probe)
-            val magic = String(probe, 0, 8, Charsets.US_ASCII)
-            if (magic != MAGIC) {
-                throw NotLiteRtLm(
-                    "Not a LiteRT-LM bundle: expected the LITERTLM magic, found \"$magic\". " +
-                        "Pick a .litertlm file, not a .gguf.",
-                )
-            }
-
-            val ver = ByteArray(12)
-            raf.seek(8)
-            raf.readFully(ver)
-            val major = leInt(ver, 0)
-            val minor = leInt(ver, 4)
-            val patch = leInt(ver, 8)
-            if (major != 1) {
-                throw NotLiteRtLm("Unsupported .litertlm major version $major (expected 1).")
-            }
-
-            val endBuf = ByteArray(8)
-            raf.seek(24)
-            raf.readFully(endBuf)
-            val headerEnd = leLong(endBuf, 0)
-            if (headerEnd <= 32 || headerEnd > total) {
-                throw NotLiteRtLm("The .litertlm header claims an impossible size ($headerEnd).")
-            }
-
-            val len = (headerEnd - 32).toInt()
-            val buf = ByteArray(len)
-            raf.seek(32)
-            raf.readFully(buf)
-            val fb = Flat(buf)
-            val root = fb.table(0)
-
-            val sys = LinkedHashMap<String, String>()
-            fb.field(root, 4)?.let { sp ->
-                fb.field(fb.table(sp), 4)?.let { ep ->
-                    val (pos, n) = fb.vector(ep)
-                    for (i in 0 until n) sys.putAll(fb.kv(fb.table(pos + 4 * i)))
-                }
-            }
-
-            val sections = ArrayList<Section>()
-            val sm = fb.field(root, 6)
-                ?: throw NotLiteRtLm("The .litertlm header has no section table.")
-            val op = fb.field(fb.table(sm), 4)
-                ?: throw NotLiteRtLm("The .litertlm section table is empty.")
-            val (pos, n) = fb.vector(op)
-            if (n <= 0 || n > 256) throw NotLiteRtLm("Implausible section count: $n")
-            for (i in 0 until n) {
-                val t = fb.table(pos + 4 * i)
-                val begin = fb.field(t, 6)?.let { fb.u64(it) } ?: 0L
-                val end = fb.field(t, 8)?.let { fb.u64(it) } ?: 0L
-                val type = fb.field(t, 10)?.let { fb.u8(it) } ?: 0
-                val items = LinkedHashMap<String, String>()
-                fb.field(t, 4)?.let { ip ->
-                    val (ipos, ino) = fb.vector(ip)
-                    for (j in 0 until ino) items.putAll(fb.kv(fb.table(ipos + 4 * j)))
-                }
-                if (begin < 0 || end < begin || end > total) {
-                    throw NotLiteRtLm("Section $i lies outside the file ($begin..$end of $total).")
-                }
-                sections += Section(type, begin, end, items)
-            }
-
-            return Info("$major.$minor.$patch", total, sections, sys)
+    /**
+     * Same, for a Storage Access Framework stream. [fileBytes] comes from the
+     * provider's SIZE column and is what section offsets are validated against;
+     * pass 0 to skip that check when the size is unknown.
+     *
+     * Only the header is consumed, so identifying a 1.4 GB pick costs about a
+     * kilobyte of I/O and no staging.
+     */
+    fun read(input: InputStream, fileBytes: Long): Info {
+        val fixed = ByteArray(32)
+        readFully(input, fixed)
+        val magic = String(fixed, 0, 8, Charsets.US_ASCII)
+        if (magic != MAGIC) {
+            throw NotLiteRtLm(
+                "Not a LiteRT-LM bundle: expected the LITERTLM magic, found \"$magic\". " +
+                    "Pick a .litertlm file, not a .gguf.",
+            )
         }
+        val major = leInt(fixed, 8)
+        val minor = leInt(fixed, 12)
+        val patch = leInt(fixed, 16)
+        if (major != 1) {
+            throw NotLiteRtLm("Unsupported .litertlm major version $major (expected 1).")
+        }
+        val headerEnd = leLong(fixed, 24)
+        if (headerEnd <= 32 || headerEnd > MAX_HEADER_BYTES) {
+            throw NotLiteRtLm("The .litertlm header claims an impossible size ($headerEnd).")
+        }
+        if (fileBytes > 0 && headerEnd > fileBytes) {
+            throw NotLiteRtLm("The .litertlm header is larger than the file ($headerEnd > $fileBytes).")
+        }
+        val body = ByteArray((headerEnd - 32).toInt())
+        readFully(input, body)
+        return parse(body, fileBytes, "$major.$minor.$patch")
+    }
+
+    private fun readFully(input: InputStream, into: ByteArray) {
+        var off = 0
+        while (off < into.size) {
+            val n = input.read(into, off, into.size - off)
+            if (n <= 0) {
+                throw NotLiteRtLm("File is too short to be a .litertlm bundle.")
+            }
+            off += n
+        }
+    }
+
+    /** [buf] is the FlatBuffer, i.e. the file from byte 32 to header_end. */
+    private fun parse(buf: ByteArray, total: Long, version: String): Info {
+        val fb = Flat(buf)
+        val root = fb.table(0)
+
+        val sys = LinkedHashMap<String, String>()
+        fb.field(root, 4)?.let { sp ->
+            fb.field(fb.table(sp), 4)?.let { ep ->
+                val (pos, n) = fb.vector(ep)
+                for (i in 0 until n) sys.putAll(fb.kv(fb.table(pos + 4 * i)))
+            }
+        }
+
+        val sections = ArrayList<Section>()
+        val sm = fb.field(root, 6)
+            ?: throw NotLiteRtLm("The .litertlm header has no section table.")
+        val op = fb.field(fb.table(sm), 4)
+            ?: throw NotLiteRtLm("The .litertlm section table is empty.")
+        val (pos, n) = fb.vector(op)
+        if (n <= 0 || n > 256) throw NotLiteRtLm("Implausible section count: $n")
+        for (i in 0 until n) {
+            val t = fb.table(pos + 4 * i)
+            val begin = fb.field(t, 6)?.let { fb.u64(it) } ?: 0L
+            val end = fb.field(t, 8)?.let { fb.u64(it) } ?: 0L
+            val type = fb.field(t, 10)?.let { fb.u8(it) } ?: 0
+            val items = LinkedHashMap<String, String>()
+            fb.field(t, 4)?.let { ip ->
+                val (ipos, ino) = fb.vector(ip)
+                for (j in 0 until ino) items.putAll(fb.kv(fb.table(ipos + 4 * j)))
+            }
+            if (begin < 0 || end < begin || (total > 0 && end > total)) {
+                throw NotLiteRtLm("Section $i lies outside the file ($begin..$end of $total).")
+            }
+            sections += Section(type, begin, end, items)
+        }
+
+        return Info(version, total, sections, sys)
     }
 
     private fun leInt(b: ByteArray, o: Int): Int =

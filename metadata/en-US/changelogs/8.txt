@@ -1,0 +1,13 @@
+Add a LiteRT-LM recognizer alongside llama.cpp.
+
+One .litertlm bundle holds the decoder, vision tower and tokenizer, so it
+replaces both GGUF files. Both published PaddleOCR-VL-1.6 bundles are offered in
+Models and either can be picked into the same slot: Cycloptics reads the
+container header and runs the int8 build on CPU and the fp16 build on GPU.
+Renaming a file does not confuse the detection, and a non-.litertlm pick is
+refused with a message that says what it found instead.
+
+The backend can be forced in Settings. If the GPU delegate cannot initialise it
+retries on CPU and says so. Cancel interrupts native work and waits for it to
+stop before releasing anything, and each crop hits the same 60 s limit as the
+llama.cpp path.
