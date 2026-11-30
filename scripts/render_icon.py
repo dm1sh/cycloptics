@@ -14,9 +14,11 @@ The previous mark ignored the last rule: a 62 dp-tall page reached a radius of
 is checked against a 33 dp radius (66 dp diameter) before it is written, and the
 script fails if any point escapes.
 
-The mark itself is a friendly one-eyed reader with a page behind its shoulder:
-flat colours, no gradients, and the eye belongs to a face rather than being
-drawn inside the document.
+The mark itself is a one-eyed reader with a page behind its shoulder: flat
+colours, no gradients, and the eye belongs to a face rather than being drawn
+inside the document. A single-lens pair of glasses covers the eye -- the
+"optics" half of the name -- and the mouth is a calm, slight curve rather than
+a grin.
 
 Geometry is defined once, in 108-unit space, and emitted both as vector XML and
 as raster fallbacks so the two can never drift apart.
@@ -50,7 +52,8 @@ SCLERA  = "#FFFFFF"
 IRIS    = "#2A3EA0"
 PUPIL   = "#10173F"
 GLINT   = "#FFFFFF"
-SMILE   = "#6B3A00"
+MOUTH   = "#6B3A00"
+FRAME   = "#1B2559"         # glasses frame
 
 # --------------------------------------------------------------- geometry
 # Page behind the head, upper right.
@@ -62,20 +65,42 @@ FOLD_SIZE = 6.0
 FACE_C = (47.0, 61.0)
 FACE_R = 21.0
 EYE_C = (47.0, 55.0)
-EYE_R = 9.5
+EYE_R = 10.0
 IRIS_R = 5.2
 PUPIL_R = 2.5
 GLINT_C = (44.6, 52.6)
 GLINT_R = 1.25
-SMILE_P0 = (39.0, 67.5)
-SMILE_P1 = (55.0, 67.5)
-SMILE_DIP = 73.5
-SMILE_W = 3.2
+
+# Single-lens glasses: one rim around the one eye, plus a temple arm running
+# back to the edge of the head. No bridge -- there is no second eye to bridge to.
+LENS_R = 12.2
+LENS_W = 1.9
+ARM_P0 = (35.4, 54.2)       # at the rim
+ARM_P1 = (29.5, 53.2)       # ends just inside the head silhouette
+ARM_W = 2.0
+
+# A quiet mouth: short, shallow, thin. The earlier grin was too much.
+MOUTH_P0 = (42.8, 71.0)
+MOUTH_P1 = (51.6, 71.0)
+MOUTH_DIP = 73.2
+MOUTH_W = 2.4
 
 
 def rgba(hexstr: str, alpha: int = 255):
     h = hexstr.lstrip("#")
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
+
+
+def stroke_circle(d, centre, r, w, colour, s):
+    """Circle stroked like Android's VectorDrawable: centred on the path.
+
+    Pillow draws ellipse outlines inward from the bounding box, so the box is
+    grown by half the stroke width to match.
+    """
+    rr = r + w / 2.0
+    d.ellipse([(centre[0] - rr) * s, (centre[1] - rr) * s,
+               (centre[0] + rr) * s, (centre[1] + rr) * s],
+              outline=colour, width=max(1, int(round(w * s))))
 
 
 def arc_points(p0, p1, dip, steps=40):
@@ -102,8 +127,10 @@ def check_safe_zone():
         "face": math.dist(FACE_C, (CENTRE, CENTRE)) + FACE_R,
         "page corners": max(math.dist(p, (CENTRE, CENTRE))
                             for p in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]),
-        "smile": max(math.dist(p, (CENTRE, CENTRE))
-                     for p in arc_points(SMILE_P0, SMILE_P1, SMILE_DIP)) + SMILE_W / 2,
+        "mouth": max(math.dist(p, (CENTRE, CENTRE))
+                     for p in arc_points(MOUTH_P0, MOUTH_P1, MOUTH_DIP)) + MOUTH_W / 2,
+        "lens": math.dist(EYE_C, (CENTRE, CENTRE)) + LENS_R + LENS_W / 2,
+        "glasses arm": max(math.dist(p, (CENTRE, CENTRE)) for p in (ARM_P0, ARM_P1)) + ARM_W / 2,
     }
     worst = max(reach.values())
     limit = SAFE_R - MARGIN
@@ -141,17 +168,16 @@ def draw_art(d: ImageDraw.ImageDraw, s: float, mono: bool = False):
             yy = y0 + 6.0 + i * 5.0
             d.line([P(x0 + (x1 - x0) * a, yy), P(x0 + (x1 - x0) * b, yy)],
                    fill=white, width=int(2.0 * s))
-        # Face as a ring, so the features sit on transparency.
-        d.ellipse(box((FACE_C[0] - FACE_R, FACE_C[1] - FACE_R,
-                       FACE_C[0] + FACE_R, FACE_C[1] + FACE_R)),
-                  outline=white, width=int(2.6 * s))
-        d.ellipse(box((EYE_C[0] - EYE_R, EYE_C[1] - EYE_R,
-                       EYE_C[0] + EYE_R, EYE_C[1] + EYE_R)),
-                  outline=white, width=int(2.4 * s))
+        # Face as a ring, so the features sit on transparency. The lens rim
+        # doubles as the eye outline here -- two concentric rings would be mud
+        # at launcher size.
+        stroke_circle(d, FACE_C, FACE_R, 2.6, white, s)
+        d.line([P(*ARM_P0), P(*ARM_P1)], fill=white, width=int(ARM_W * s))
+        stroke_circle(d, EYE_C, LENS_R, 2.4, white, s)
         d.ellipse(box((EYE_C[0] - PUPIL_R, EYE_C[1] - PUPIL_R,
                        EYE_C[0] + PUPIL_R, EYE_C[1] + PUPIL_R)), fill=white)
-        pts = [P(*p) for p in arc_points(SMILE_P0, SMILE_P1, SMILE_DIP)]
-        d.line(pts, fill=white, width=int(SMILE_W * s), joint="curve")
+        pts = [P(*p) for p in arc_points(MOUTH_P0, MOUTH_P1, MOUTH_DIP)]
+        d.line(pts, fill=white, width=int(MOUTH_W * s), joint="curve")
         return
 
     # Page, with a folded top-right corner.
@@ -167,6 +193,12 @@ def draw_art(d: ImageDraw.ImageDraw, s: float, mono: bool = False):
     # The reader's head.
     d.ellipse(box((FACE_C[0] - FACE_R, FACE_C[1] - FACE_R,
                    FACE_C[0] + FACE_R, FACE_C[1] + FACE_R)), fill=rgba(FACE))
+    # Glasses: temple arm first, so the rim sits cleanly on top of it.
+    d.line([P(*ARM_P0), P(*ARM_P1)], fill=rgba(FRAME), width=int(ARM_W * s))
+    ar = ARM_W * s / 2
+    for (px, py) in (P(*ARM_P0), P(*ARM_P1)):
+        d.ellipse([px - ar, py - ar, px + ar, py + ar], fill=rgba(FRAME))
+
     # One eye.
     d.ellipse(box((EYE_C[0] - EYE_R, EYE_C[1] - EYE_R,
                    EYE_C[0] + EYE_R, EYE_C[1] + EYE_R)), fill=rgba(SCLERA))
@@ -176,12 +208,15 @@ def draw_art(d: ImageDraw.ImageDraw, s: float, mono: bool = False):
                    EYE_C[0] + PUPIL_R, EYE_C[1] + PUPIL_R)), fill=rgba(PUPIL))
     d.ellipse(box((GLINT_C[0] - GLINT_R, GLINT_C[1] - GLINT_R,
                    GLINT_C[0] + GLINT_R, GLINT_C[1] + GLINT_R)), fill=rgba(GLINT))
-    # A smile, drawn as a round-capped curve.
-    pts = [P(*p) for p in arc_points(SMILE_P0, SMILE_P1, SMILE_DIP)]
-    d.line(pts, fill=rgba(SMILE), width=int(SMILE_W * s), joint="curve")
-    r = SMILE_W * s / 2
+    # The single lens rim, over the eye.
+    stroke_circle(d, EYE_C, LENS_R, LENS_W, rgba(FRAME), s)
+
+    # A quiet mouth, drawn as a round-capped curve.
+    pts = [P(*p) for p in arc_points(MOUTH_P0, MOUTH_P1, MOUTH_DIP)]
+    d.line(pts, fill=rgba(MOUTH), width=int(MOUTH_W * s), joint="curve")
+    r = MOUTH_W * s / 2
     for (px, py) in (pts[0], pts[-1]):
-        d.ellipse([px - r, py - r, px + r, py + r], fill=rgba(SMILE))
+        d.ellipse([px - r, py - r, px + r, py + r], fill=rgba(MOUTH))
 
 
 def render_layer(size: int, mono: bool = False, background: bool = True) -> Image.Image:
@@ -253,11 +288,15 @@ def round_rect_path(x0, y0, x1, y1, r) -> str:
             f"L{f(x0)},{f(y0+r)} A{f(r)},{f(r)} 0 0 1 {f(x0+r)},{f(y0)} Z")
 
 
-def smile_path() -> str:
-    p0, p1 = SMILE_P0, SMILE_P1
+def mouth_path() -> str:
+    p0, p1 = MOUTH_P0, MOUTH_P1
     cx = (p0[0] + p1[0]) / 2.0
-    cy = 2.0 * SMILE_DIP - (p0[1] + p1[1]) / 2.0
+    cy = 2.0 * MOUTH_DIP - (p0[1] + p1[1]) / 2.0
     return f"M{f(p0[0])},{f(p0[1])} Q{f(cx)},{f(cy)} {f(p1[0])},{f(p1[1])}"
+
+
+def arm_path() -> str:
+    return f"M{f(ARM_P0[0])},{f(ARM_P0[1])} L{f(ARM_P1[0])},{f(ARM_P1[1])}"
 
 
 HEADER = """<?xml version="1.0" encoding="utf-8"?>
@@ -291,12 +330,16 @@ def write_vectors():
     fg.append(f'    <path android:pathData="{round_rect_path(x0+3.5,y0+4.0,x1-8.0,y0+6.0,1.0)}" android:fillColor="{LINE_A}" />\n')
     fg.append(f'    <path android:pathData="{round_rect_path(x0+3.5,y0+8.5,x1-4.0,y0+10.5,1.0)}" android:fillColor="{LINE_B}" />\n')
     fg.append(f'    <path android:pathData="{circle_path(*FACE_C, FACE_R)}" android:fillColor="{FACE}" />\n')
+    fg.append(f'    <path android:pathData="{arm_path()}" android:strokeColor="{FRAME}" '
+              f'android:strokeWidth="{f(ARM_W)}" android:strokeLineCap="round" />\n')
     fg.append(f'    <path android:pathData="{circle_path(*EYE_C, EYE_R)}" android:fillColor="{SCLERA}" />\n')
     fg.append(f'    <path android:pathData="{circle_path(*EYE_C, IRIS_R)}" android:fillColor="{IRIS}" />\n')
     fg.append(f'    <path android:pathData="{circle_path(*EYE_C, PUPIL_R)}" android:fillColor="{PUPIL}" />\n')
     fg.append(f'    <path android:pathData="{circle_path(*GLINT_C, GLINT_R)}" android:fillColor="{GLINT}" />\n')
-    fg.append(f'    <path android:pathData="{smile_path()}" android:strokeColor="{SMILE}" '
-              f'android:strokeWidth="{f(SMILE_W)}" android:strokeLineCap="round" />\n')
+    fg.append(f'    <path android:pathData="{circle_path(*EYE_C, LENS_R)}" android:strokeColor="{FRAME}" '
+              f'android:strokeWidth="{f(LENS_W)}" />\n')
+    fg.append(f'    <path android:pathData="{mouth_path()}" android:strokeColor="{MOUTH}" '
+              f'android:strokeWidth="{f(MOUTH_W)}" android:strokeLineCap="round" />\n')
     fg.append("</vector>\n")
     (dr / "ic_launcher_foreground.xml").write_text("".join(fg), encoding="utf-8")
 
@@ -311,11 +354,13 @@ def write_vectors():
                   f'android:strokeColor="{W}" android:strokeWidth="2" android:strokeLineCap="round" />\n')
     mo.append(f'    <path android:pathData="{circle_path(*FACE_C, FACE_R)}" '
               f'android:strokeColor="{W}" android:strokeWidth="2.6" />\n')
-    mo.append(f'    <path android:pathData="{circle_path(*EYE_C, EYE_R)}" '
+    mo.append(f'    <path android:pathData="{arm_path()}" android:strokeColor="{W}" '
+              f'android:strokeWidth="{f(ARM_W)}" android:strokeLineCap="round" />\n')
+    mo.append(f'    <path android:pathData="{circle_path(*EYE_C, LENS_R)}" '
               f'android:strokeColor="{W}" android:strokeWidth="2.4" />\n')
     mo.append(f'    <path android:pathData="{circle_path(*EYE_C, PUPIL_R)}" android:fillColor="{W}" />\n')
-    mo.append(f'    <path android:pathData="{smile_path()}" android:strokeColor="{W}" '
-              f'android:strokeWidth="{f(SMILE_W)}" android:strokeLineCap="round" />\n')
+    mo.append(f'    <path android:pathData="{mouth_path()}" android:strokeColor="{W}" '
+              f'android:strokeWidth="{f(MOUTH_W)}" android:strokeLineCap="round" />\n')
     mo.append("</vector>\n")
     (dr / "ic_launcher_monochrome.xml").write_text("".join(mo), encoding="utf-8")
 

@@ -210,22 +210,31 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
 
     // Mirrors the upstream chat template:
     //   <|begin_of_sentence|>User: <image>{task}\nAssistant:\n
+    // mtmd wraps the image chunk in <|IMAGE_START|>/<|IMAGE_END|> itself for the
+    // paddleocr projector, so only the media marker belongs in the text.
     const std::string task = jstr(env, task_prompt);
     std::string prompt = "<|begin_of_sentence|>User: ";
-    prompt += mtmd_default_marker();
+    prompt += mtmd_get_marker(s->mctx);   // whatever this context was built with
     prompt += task;
     prompt += "\nAssistant:\n";
 
     mtmd_input_chunks * chunks = mtmd_input_chunks_init();
     mtmd_input_text text{};
     text.text          = prompt.c_str();
+    // mtmd_input_text carries an explicit length and mtmd does
+    // input_text.assign(text, text_len) -- it does NOT call strlen. Leaving this
+    // zeroed hands mtmd an empty prompt, which then reports
+    // "number of media markers in text (0) does not match number of bitmaps (1)".
+    text.text_len      = prompt.size();
     text.add_special   = false;  // BOS is already in the prompt text
     text.parse_special = true;   // ...so it must be parsed as a special token
 
     const mtmd_bitmap * bitmaps[] = { bmp };
     int32_t rc = mtmd_tokenize(s->mctx, chunks, &text, bitmaps, 1);
     if (rc != 0) {
-        set_error("Tokenisation failed (code " + std::to_string(rc) + ").");
+        set_error("Tokenisation failed (code " + std::to_string(rc) +
+                  ", prompt " + std::to_string(prompt.size()) + " bytes, marker \"" +
+                  mtmd_get_marker(s->mctx) + "\").");
         mtmd_input_chunks_free(chunks);
         mtmd_bitmap_free(bmp);
         return nullptr;

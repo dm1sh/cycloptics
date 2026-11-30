@@ -109,10 +109,11 @@ Vulkan is off by default; `-Pcycloptics.vulkan=ON` enables ggml's Vulkan backend
 with the project key held in repository secrets:
 
 * **branch push / pull request** → debug APK only;
-* **`v*` tag push** → debug *and* release APKs, published as a GitHub release.
+* **`v*` tag push** → release APK only, published as a GitHub release.
 
-A release APK is a published artefact, so it is never produced for an ordinary
-push. See **[docs/SIGNING.md](docs/SIGNING.md)**.
+The variants are mutually exclusive. A tag points at a commit whose debug APK
+was already built when that commit landed on `main`, so the tag run does not
+rebuild it. A release APK is never produced for an ordinary push. See **[docs/SIGNING.md](docs/SIGNING.md)**.
 
 ## F-Droid
 

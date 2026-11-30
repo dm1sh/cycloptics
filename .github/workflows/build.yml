@@ -50,9 +50,11 @@ jobs:
           git submodule status
 
   # ------------------------------------------------------------------ #
-  # Decide what to build. A release APK is a published artefact, so it is
-  # only ever produced for a version tag -- never for a branch push or a
-  # pull request. Everything else gets the debug APK.
+  # Decide what to build. The two variants are mutually exclusive:
+  #   branch push / PR -> debug only
+  #   v* tag push      -> release only
+  # A tag points at a commit whose debug APK was already built when that commit
+  # landed on main, so rebuilding it here would just duplicate the artefact.
   # ------------------------------------------------------------------ #
   plan:
     name: Plan variants
@@ -64,8 +66,8 @@ jobs:
       - id: pick
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo 'variants=["debug","release"]' >> "$GITHUB_OUTPUT"
-            echo "Tag push: building debug and release."
+            echo 'variants=["release"]' >> "$GITHUB_OUTPUT"
+            echo "Tag push: building release only (debug already built for this commit)."
           else
             echo 'variants=["debug"]' >> "$GITHUB_OUTPUT"
             echo "Non-tag push: building debug only."
