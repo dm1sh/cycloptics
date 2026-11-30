@@ -177,7 +177,7 @@ promising a fixed figure.
 
 Using the system camera via `TakePicture` rather than CameraX means **the app requests no CAMERA
 permission at all**, which is both a privacy win and one less thing for an F-Droid reviewer to
-question. DjVuLibre is built `NEED_DECODER_ONLY` and without JPEG/TIFF, so it adds a few hundred
+question. DjVuLibre is built without JPEG/TIFF and only its decode path is reachable, so it adds a few hundred
 KB rather than a codec zoo.
 
 ## 6. F-Droid readiness

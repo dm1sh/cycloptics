@@ -38,7 +38,7 @@ USB transfer); the app itself contains no downloader and no URL fetching code.
 | Component | Version | Licence | How it is built |
 | --- | --- | --- | --- |
 | llama.cpp | tag `b12621`, commit `e50c254a22c590c9d2a60db86690d48d42497e2b` | MIT | submodule → CMake `externalNativeBuild` |
-| DjVuLibre | tag `release.3.5.30`, commit `03e6abd7295c74f795ed70a7118294b25351e0f4` | GPL-2.0-or-later | submodule → CMake, `NEED_DECODER_ONLY` |
+| DjVuLibre | tag `release.3.5.30`, commit `03e6abd7295c74f795ed70a7118294b25351e0f4` | GPL-2.0-or-later | submodule → CMake, hand-written `config.h`, no external codecs |
 | ONNX Runtime | 1.32.0 | MIT | Maven Central AAR (see below) |
 | AndroidX / Compose | BOM 2026.11.01 | Apache-2.0 | Google Maven |
 | Kotlin, coroutines | 2.2.21 / 1.10.2 | Apache-2.0 | Maven Central |

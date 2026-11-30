@@ -1,8 +1,10 @@
-# Minimal, decoder-only DjVuLibre for Android.
+# Minimal DjVuLibre for Android, decode path only at runtime.
 #
 # Upstream builds with autotools; we compile libdjvu directly so that F-Droid can
-# build it with nothing but the NDK. Encoders are excluded via NEED_DECODER_ONLY
-# and no external codec library is linked (DjVu carries its own JB2/IW44/ZP).
+# build it with nothing but the NDK. No external codec library is linked -- DjVu
+# carries its own JB2/IW44/ZP. NEED_DECODER_ONLY is intentionally left unset: it
+# removes encoder bodies that DjVuDocument/ddjvuapi still reference, which breaks
+# the NDK's --no-undefined link. See djvu/config.h for the details.
 
 set(DJVU_SRC "${CYCLOPTICS_DJVU_DIR}/libdjvu")
 

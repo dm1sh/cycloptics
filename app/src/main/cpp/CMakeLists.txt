@@ -57,7 +57,8 @@ set(GGML_VULKAN ${CYCLOPTICS_VULKAN} CACHE BOOL "" FORCE)
 add_subdirectory("${CYCLOPTICS_LLAMA_DIR}" llama.cpp EXCLUDE_FROM_ALL)
 
 # ---------------------------------------------------------------------------
-# DjVuLibre — decode-only, no JPEG/TIFF, no encoders.
+# DjVuLibre — no JPEG/TIFF, no external codecs; only the decode path is
+# called at runtime (see djvu/config.h on why NEED_DECODER_ONLY stays unset).
 # ---------------------------------------------------------------------------
 add_subdirectory(djvu)
 
