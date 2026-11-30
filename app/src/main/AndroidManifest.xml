@@ -8,9 +8,20 @@
                                telemetry code linked in by a dependency
         * no CAMERA         -> photographs come from the user's camera app
         * no storage        -> the photo picker and SAF grant per-file access
-      scripts/verify_foss.py fails the build if INTERNET ever appears in the
-      merged manifest.
+      scripts/verify_foss.py checks the committed sources; the workflow's
+      "Check the merged manifest has no network permission" step checks the
+      merged result, which is what actually ships.
     -->
+
+    <!--
+      onnxruntime-android's AAR manifest merges in INTERNET and
+      ACCESS_NETWORK_STATE for its bundled telemetry. Cycloptics never wants
+      either, so strip them from the merge rather than trusting that
+      setTelemetry(false) is honoured. tools:node="remove" makes the absence
+      of network access a property of the manifest, not of runtime behaviour.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.software.picture_in_picture" android:required="false" />
