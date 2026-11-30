@@ -28,18 +28,22 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # intends, and this must run before add_subdirectory() so llama.cpp, ggml and
 # djvulibre inherit it.
 # ---------------------------------------------------------------------------
-foreach(_cfg C CXX)
-    foreach(_var CMAKE_${_cfg}_FLAGS_DEBUG CMAKE_${_cfg}_FLAGS_RELWITHDEBINFO)
-        if(DEFINED ${_var})
-            string(REPLACE "-O0" "-O2" _fixed "${${_var}}")
-            if(NOT _fixed MATCHES "(^| )-O[0-9s]")
-                set(_fixed "${_fixed} -O2")
-            endif()
-            set(${_var} "${_fixed}" CACHE STRING "Optimised by Cycloptics" FORCE)
-            message(STATUS "Cycloptics: ${_var} = ${_fixed}")
-        endif()
-    endforeach()
-endforeach()
+# Appending a compile option is deliberate: CMake places COMPILE_OPTIONS after
+# CMAKE_<LANG>_FLAGS and CMAKE_<LANG>_FLAGS_<CONFIG> on the command line, and the
+# last -O wins. Rewriting CMAKE_C_FLAGS_DEBUG does not work here -- with the NDK's
+# current toolchain file those variables are not even defined at this point, so
+# the first attempt at this fix was a silent no-op (CI run 46491619630 produced a
+# byte-identical library).
+#
+# Scoped to the Debug configuration so release keeps ggml's own -O3.
+add_compile_options(
+    "$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:C,CXX>>:-O2>"
+    "$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:C,CXX>>:-fno-omit-frame-pointer>"
+)
+message(STATUS
+    "Cycloptics: CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} "
+    "C_FLAGS_DEBUG='${CMAKE_C_FLAGS_DEBUG}' "
+    "CXX_FLAGS_DEBUG='${CMAKE_CXX_FLAGS_DEBUG}' (appending -O2 for Debug)")
 
 if(NOT DEFINED CYCLOPTICS_LLAMA_DIR)
     message(FATAL_ERROR "CYCLOPTICS_LLAMA_DIR is not set")

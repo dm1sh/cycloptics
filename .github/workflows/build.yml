@@ -163,6 +163,32 @@ jobs:
           ls -la out
           sha256sum out/*.apk | tee out/SHA256SUMS.txt
 
+      - name: Report the native compile flags
+        if: always()
+        run: |
+          # Ground truth for the optimisation check below: what the compiler was
+          # actually invoked with, not what we believe CMake resolved to.
+          CACHE=$(find app/.cxx -name CMakeCache.txt 2>/dev/null | head -1)
+          if [ -n "$CACHE" ]; then
+            echo "--- $CACHE"
+            grep -E '^CMAKE_(C|CXX)_FLAGS(_DEBUG|_RELWITHDEBINFO)?:' "$CACHE" || true
+            grep -E '^CMAKE_BUILD_TYPE:' "$CACHE" || true
+          fi
+          CC=$(find app/.cxx -name compile_commands.json 2>/dev/null | head -1)
+          if [ -n "$CC" ]; then
+            echo "--- $CC"
+            python3 - "$CC" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))
+for want in ("ggml-cpu.c", "ggml-quants.c", "vlm_jni.cpp"):
+    for e in entries:
+        if e["file"].endswith(want):
+            cmd = e.get("command") or " ".join(e.get("arguments", []))
+            print(want, "->", " ".join(t for t in cmd.split() if t.startswith("-O") or t.startswith("-g") or t == "-DNDEBUG") or "(no -O flag)")
+            break
+PY
+          fi
+
       - name: Check the native library is optimised
         run: |
           # AGP builds debuggable variants as CMAKE_BUILD_TYPE=Debug, which the
