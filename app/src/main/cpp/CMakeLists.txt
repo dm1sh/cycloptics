@@ -8,13 +8,17 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # ---------------------------------------------------------------------------
 # Optimise the debug variant too.
 #
-# AGP maps a debuggable variant to CMAKE_BUILD_TYPE=Debug, and the NDK toolchain
-# defines that configuration as "-O0 -g". Every ggml kernel then compiles to
-# unvectorised, fully stack-spilled code. Measured on the arm64-v8a
-# libcycloptics.so from CI (tests/native_opt_check.py):
+# AGP maps a debuggable variant to CMAKE_BUILD_TYPE=Debug and leaves
+# CMAKE_C_FLAGS_DEBUG / CMAKE_CXX_FLAGS_DEBUG empty, so no -O flag reaches the
+# compiler at all and clang's default -O0 applies. Every ggml kernel then
+# compiles to unvectorised, fully stack-spilled code. Confirmed from the CI
+# CMakeCache.txt: CMAKE_CXX_FLAGS_DEBUG:STRING= (empty).
+#
+# Measured on the arm64-v8a libcycloptics.so from CI (scripts/check_native_opt.py):
 #
 #                    .text        insns      fmla   stack frames   load+store
-#   debug   (-O0)   11.50 MB    2,874,975      132       64,611        50.1%
+#   before  (-O0)   11.50 MB    2,874,975      132       64,611        50.1%
+#   after   (-O2)    5.59 MB    1,396,569    1,613        3,604        29.9%
 #   release (-O3)    5.53 MB    1,382,345    1,643        3,593        29.8%
 #
 # That is the whole "~773 ms per encoder node / ~1 GFLOP/s" mystery: the Pixel 9

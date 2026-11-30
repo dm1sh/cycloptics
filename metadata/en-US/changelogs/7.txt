@@ -1,10 +1,11 @@
 Fix the real cause of slow recognition: the debug build compiled all native
 code without optimisation.
 
-Android Gradle Plugin builds a debuggable variant as CMAKE_BUILD_TYPE=Debug,
-which the NDK defines as -O0. Every ggml kernel was therefore unvectorised and
-fully stack-spilled. On a Pixel 9 the vision encoder ran at about 1 GFLOP/s
-across four big cores, so each crop hit the 60 s limit and returned no text.
+Android Gradle Plugin builds a debuggable variant as CMAKE_BUILD_TYPE=Debug and
+leaves the Debug compiler flags empty, so clang fell back to its default -O0.
+Every ggml kernel was therefore unvectorised and fully stack-spilled. On a
+Pixel 9 the vision encoder ran at about 1 GFLOP/s across four big cores, so each
+crop hit the 60 s limit and returned no text.
 
-The -O0 configuration is now rewritten to -O2, keeping debug symbols, and CI
+The debug configuration now compiles at -O2, keeping debug symbols, and CI
 checks the shipped library so this cannot regress silently.

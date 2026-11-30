@@ -481,20 +481,27 @@ being slower than scalar code while burning four cores. The build does.
 
 ### The measurement
 
-AGP maps a debuggable variant to `CMAKE_BUILD_TYPE=Debug`; the NDK toolchain
-defines that configuration as `-O0 -g`. Nothing in `CMakeLists.txt` overrode it.
-Disassembling `.text` of the arm64-v8a `libcycloptics.so` from both CI variants
-(`scripts/check_native_opt.py`):
+AGP maps a debuggable variant to `CMAKE_BUILD_TYPE=Debug` and leaves the Debug
+flags **empty** — from the CI `CMakeCache.txt`:
 
-| | debug (`-O0`) | release (`-O3`) |
-|---|---|---|
-| `.text` | 11,499,900 B | 5,529,380 B |
-| instructions | 2,874,975 | 1,382,345 |
-| `fmla` | **132** | **1,643** |
-| `sdot` | 534 | 891 |
-| stack frames | **64,611** (22.47/1k) | **3,593** (2.60/1k) |
-| load+store share | 50.1% | 29.8% |
-| vector arith / 1k insns | 1.10 | 7.63 |
+```
+CMAKE_BUILD_TYPE:STRING=Debug
+CMAKE_CXX_FLAGS_DEBUG:STRING=
+CMAKE_C_FLAGS_DEBUG:STRING=
+```
+
+No `-O` flag reaches the compiler at all, so clang's default `-O0` applies.
+Nothing in `CMakeLists.txt` overrode it. Disassembling `.text` of the arm64-v8a
+`libcycloptics.so` (`scripts/check_native_opt.py`):
+
+| | before (`-O0`) | after (`-O2`) | release (`-O3`) |
+|---|---|---|---|
+| `.text` | 11,499,900 B | 5,586,276 B | 5,529,380 B |
+| instructions | 2,874,975 | 1,396,569 | 1,382,345 |
+| `fmla` | **132** | **1,613** | **1,643** |
+| `sdot` | 534 | 891 | 891 |
+| stack frames | **64,611** (22.47/1k) | **3,604** (2.58/1k) | **3,593** (2.60/1k) |
+| vector arith / 1k insns | 1.10 | 7.27 | 7.63 |
 
 `-O0` disables auto-vectorisation and forces every intermediate to the stack:
 12× fewer FMLA, 18× more stack frames, half of all instructions being memory
@@ -508,15 +515,31 @@ baseline and must be re-run before it means anything.
 
 ### The fix
 
-`app/src/main/cpp/CMakeLists.txt` rewrites `-O0` to `-O2` in the Debug and
-RelWithDebInfo configurations before `add_subdirectory()`, so ggml, llama.cpp
-and djvulibre all inherit it. `-g` is kept so tombstones stay readable, and
-`CMAKE_BUILD_TYPE` is untouched so assertions behave as AGP intends.
+`app/src/main/cpp/CMakeLists.txt` appends `-O2` for `CONFIG:Debug` through
+`add_compile_options()` before `add_subdirectory()`, so ggml, llama.cpp and
+djvulibre all inherit it. Release keeps ggml's own `-O3`. `-g` and
+`-fno-omit-frame-pointer` are kept so tombstones stay readable.
+
+Appending matters. The first attempt rewrote `CMAKE_<LANG>_FLAGS_DEBUG` and was a
+**silent no-op** (run 46491619630 emitted a byte-identical library) because those
+variables are empty/undefined there. CMake places `COMPILE_OPTIONS` after
+`CMAKE_<LANG>_FLAGS` and `CMAKE_<LANG>_FLAGS_<CONFIG>`, and the last `-O` wins, so
+appending holds regardless of where the default comes from. The new CI guard is
+what caught the no-op.
+
+Confirmed from `compile_commands.json` after the fix:
+
+```
+ggml-cpu.c:    -g -O2 -fno-omit-frame-pointer -march=armv8.2-a+dotprod+fp16
+ggml-quants.c: -g -O2 -fno-omit-frame-pointer
+vlm_jni.cpp:   -g -O2 -fno-omit-frame-pointer
+```
 
 `scripts/check_native_opt.py` asserts the shipped library is optimised, using
 stack-frame and vector-arithmetic density rather than symbol names (which R8 and
-strip remove). It fails on the old debug `.so` and passes on the release one; CI
-runs it on every APK.
+strip remove). It fails on the old debug `.so` and passes on the new debug and
+release ones; CI runs it on every APK. `scripts/report_native_flags.py` prints the
+real command line alongside it, so intent and reality can be compared directly.
 
 ### Still open
 

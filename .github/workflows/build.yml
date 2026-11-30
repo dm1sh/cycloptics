@@ -172,9 +172,9 @@ jobs:
 
       - name: Check the native library is optimised
         run: |
-          # AGP builds debuggable variants as CMAKE_BUILD_TYPE=Debug, which the
-          # NDK defines as -O0. That silently cost ~100x recognition speed while
-          # still looking CPU-bound on device. Assert it cannot come back.
+          # AGP builds debuggable variants as CMAKE_BUILD_TYPE=Debug with empty
+          # Debug flags, so clang defaults to -O0. That silently cost ~100x
+          # recognition speed while still looking CPU-bound on device.
           python3 -m pip install --quiet capstone
           for f in out/*.apk; do python3 scripts/check_native_opt.py "$f"; done
 

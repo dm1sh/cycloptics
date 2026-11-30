@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Fail if the native library in an APK was compiled without optimisation.
 
-AGP maps a debuggable variant to CMAKE_BUILD_TYPE=Debug, which the Android NDK
-defines as "-O0 -g". ggml then builds unvectorised, stack-spilled kernels and
-recognition becomes ~100x slower while still looking CPU-bound. Because the
-debug APK is what gets installed on a test device, that regression is invisible
-in normal review and only shows up as "the model is slow".
+AGP maps a debuggable variant to CMAKE_BUILD_TYPE=Debug and leaves
+CMAKE_<LANG>_FLAGS_DEBUG empty, so no -O flag reaches the compiler and clang's
+default -O0 applies. ggml then builds unvectorised, stack-spilled kernels and
+recognition becomes ~100x slower while still looking CPU-bound. Because the debug
+APK is what gets installed on a test device, that regression is invisible in
+normal review and only shows up as "the model is slow".
 
 The check is structural, so it does not depend on symbol names surviving R8 or
 strip. Two signals separate -O0 from -O2/-O3 clearly:
@@ -18,8 +19,9 @@ strip. Two signals separate -O0 from -O2/-O3 clearly:
 Measured on arm64-v8a libcycloptics.so:
 
                     insns      fmla   frames   frames/1k   vec/1k
-  debug   (-O0)   2,874,975      132   64,611       22.47     0.97
-  release (-O3)   1,382,345    1,643    3,593        2.60     7.09
+  before  (-O0)   2,874,975      132   64,611       22.47     1.10
+  after   (-O2)   1,396,569    1,613    3,604        2.58     7.27
+  release (-O3)   1,382,345    1,643    3,593        2.60     7.63
 
 Usage:
     python3 scripts/check_native_opt.py app-debug.apk
@@ -173,10 +175,11 @@ def main() -> int:
         for problem in problems:
             print(f"  - {problem}")
         print(
-            "\nAGP maps debuggable variants to CMAKE_BUILD_TYPE=Debug (-O0 in the "
-            "NDK). app/src/main/cpp/CMakeLists.txt rewrites -O0 to -O2 for that "
-            "configuration; check that the rewrite still runs before "
-            "add_subdirectory()."
+            "\nAGP maps debuggable variants to CMAKE_BUILD_TYPE=Debug with empty "
+            "CMAKE_<LANG>_FLAGS_DEBUG, so clang defaults to -O0. "
+            "app/src/main/cpp/CMakeLists.txt appends -O2 via add_compile_options "
+            "for CONFIG:Debug; check it still runs before add_subdirectory(). "
+            "scripts/report_native_flags.py prints the real command line."
         )
         return 1
 
