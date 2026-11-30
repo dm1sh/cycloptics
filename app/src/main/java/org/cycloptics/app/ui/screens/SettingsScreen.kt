@@ -112,6 +112,29 @@ fun SettingsScreen(
                 checked = settings.keepModelLoaded,
             ) { v -> onChange { it.copy(keepModelLoaded = v) } }
 
+            Text(
+                "Vision encoder diagnostics",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                "If recognition stalls on a crop, turn one of these off and run the same " +
+                    "image again. Both change how the encoder runs, not what it reads. " +
+                    "The log names the slow step either way.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+
+            SwitchRow(
+                label = "Flash attention",
+                help = "Keeps the encoder from building a huge score matrix. Leave on unless testing.",
+                checked = settings.visionFlashAttn,
+            ) { v -> onChange { it.copy(visionFlashAttn = v) } }
+
+            SwitchRow(
+                label = "Interruptible encoder",
+                help = "Lets Cancel and the time limit stop a crop mid-encode. Off runs the graph in one pass.",
+                checked = settings.visionCheckpoints,
+            ) { v -> onChange { it.copy(visionCheckpoints = v) } }
+
             if (engineLoaded) {
                 TextButton(onClick = onUnload) { Text("Unload models now") }
             }

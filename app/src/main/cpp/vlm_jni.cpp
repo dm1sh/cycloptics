@@ -32,10 +32,14 @@ thread_local std::string g_last_error;
 
 // Hard ceiling for one image, so a slow device fails with an explanation rather
 // than spinning forever. Generous: a whole page should take well under this.
-constexpr int64_t kRecognizeDeadlineUs = 180 * 1000000;
+constexpr int64_t kRecognizeDeadlineUs = 60 * 1000000;
+
+// Bit flags for the vision encoder, mirrored in VlmBridge.VisionMode.
+constexpr jint kVisionFlashAttn   = 1;
+constexpr jint kVisionCheckpoints = 2;
 
 // How often to give ggml a chance to stop mid-encode. See the cb_eval comment.
-constexpr int64_t kEvalCheckpointNodes = 16;
+constexpr int64_t kEvalCheckpointNodes = 8;
 
 void set_error(const std::string & msg) {
     g_last_error = msg;
@@ -55,6 +59,11 @@ struct Session {
     std::atomic<int64_t> deadline_us{0};
     std::atomic<bool>   timed_out{false};
     std::atomic<int64_t> eval_nodes{0};
+    // Encoder profiling: node groups are timed so a slow or wedged op is named
+    // in logcat instead of leaving us guessing.
+    std::atomic<int64_t> enc_start_us{0};
+    std::atomic<int64_t> enc_last_us{0};
+    std::atomic<int64_t> enc_group_start{0};
     std::mutex          mu;
 
     bool should_stop() {
@@ -92,7 +101,12 @@ extern "C" {
 JNIEXPORT void JNICALL
 Java_org_cycloptics_app_engine_VlmBridge_nativeInitLogging(JNIEnv *, jclass) {
     llama_log_set(llama_log_to_logcat, nullptr);
-    mtmd_log_set(llama_log_to_logcat, nullptr);
+    // mtmd-helper.cpp keeps its OWN logger (mtmd-helper-common.h), defaulting to
+    // fputs(stderr), and mtmd_log_set() does not touch it. On Android stderr goes
+    // nowhere, so the helper's "image slice encoded in N ms" and every decode
+    // error were silently discarded -- which is why a stalled run showed no
+    // cause. mtmd_helper_log_set() sets both loggers.
+    mtmd_helper_log_set(llama_log_to_logcat, nullptr);
     llama_backend_init();
 }
 
@@ -111,7 +125,8 @@ JNIEXPORT jlong JNICALL
 Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
         JNIEnv * env, jclass,
         jstring text_path_, jstring mmproj_path_,
-        jint threads, jint n_ctx, jint n_batch, jint image_max_tokens) {
+        jint threads, jint n_ctx, jint n_batch, jint image_max_tokens,
+        jint vision_mode) {
 
     g_last_error.clear();
     auto * s = new Session();
@@ -170,8 +185,12 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
     // second and probes the backend for real instead of us guessing.
     mcp.warmup         = true;
     mcp.media_marker   = mtmd_default_marker();
-    mcp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    mcp.flash_attn_type = (vision_mode & kVisionFlashAttn)
+                        ? LLAMA_FLASH_ATTN_TYPE_AUTO : LLAMA_FLASH_ATTN_TYPE_DISABLED;
     mcp.print_timings  = true;
+    LOGI("vision mode: flash_attn=%s checkpoints=%s",
+         (vision_mode & kVisionFlashAttn) ? "auto" : "disabled",
+         (vision_mode & kVisionCheckpoints) ? "on" : "off");
     // The only way to interrupt the vision encoder. The semantics matter:
     // ggml_backend_sched_compute_splits() asks `callback(node, ask=true)` while
     // scanning forward, and batches every node we decline into ONE compute call.
@@ -181,15 +200,35 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
     // itself. So accept only every kEvalCheckpointNodes-th node -- a handful of
     // boundaries across the graph -- and immediately when a stop is pending.
     // Returning false from the ask=false call is what actually aborts.
-    mcp.cb_eval = [](ggml_tensor *, bool ask, void * data) -> bool {
-        auto * sess = static_cast<Session *>(data);
-        if (ask) {
-            if (sess->should_stop()) return true;
-            return (sess->eval_nodes.fetch_add(1) + 1) % kEvalCheckpointNodes == 0;
-        }
-        return !sess->should_stop();
-    };
-    mcp.cb_eval_user_data = s;
+    if (vision_mode & kVisionCheckpoints) {
+        mcp.cb_eval = [](ggml_tensor * t, bool ask, void * data) -> bool {
+            auto * sess = static_cast<Session *>(data);
+            const int64_t now = ggml_time_us();
+            if (ask) {
+                const int64_t idx = sess->eval_nodes.fetch_add(1);
+                const bool checkpoint = sess->should_stop() ||
+                    (idx + 1) % kEvalCheckpointNodes == 0;
+                if (checkpoint) {
+                    // Logged BEFORE the group is computed. If the encode wedges,
+                    // the last line names the group it wedged in.
+                    LOGI("enc: nodes %lld..%lld -> %s '%s' ne=[%lld,%lld,%lld,%lld] @%.2fs",
+                         (long long) sess->enc_group_start.load(), (long long) idx,
+                         ggml_op_name(t->op), t->name,
+                         (long long) t->ne[0], (long long) t->ne[1],
+                         (long long) t->ne[2], (long long) t->ne[3],
+                         (now - sess->enc_start_us.load()) / 1e6);
+                    sess->enc_last_us.store(now);
+                }
+                return checkpoint;
+            }
+            LOGI("enc: group done in %.0f ms @%.2fs",
+                 (now - sess->enc_last_us.load()) / 1e3,
+                 (now - sess->enc_start_us.load()) / 1e6);
+            sess->enc_group_start.store(sess->eval_nodes.load());
+            return !sess->should_stop();
+        };
+        mcp.cb_eval_user_data = s;
+    }
     if (image_max_tokens > 0) mcp.image_max_tokens = image_max_tokens;
 
     const std::string mmproj_path = jstr(env, mmproj_path_);
@@ -246,6 +285,9 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
     s->cancelled.store(false);
     s->timed_out.store(false);
     s->eval_nodes.store(0);
+    s->enc_group_start.store(0);
+    s->enc_start_us.store(ggml_time_us());
+    s->enc_last_us.store(ggml_time_us());
     s->deadline_us.store(ggml_time_us() + kRecognizeDeadlineUs);
     g_last_error.clear();
 
@@ -316,12 +358,41 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
         const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks, i);
         const bool last = (i + 1 == n_chunks);
         if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+            // Split encode from decode so the log says which one is slow.
+            // mtmd_helper_eval_chunk_single does both and, upstream,
+            // print_timings is stored but never used -- so it reports nothing.
             LOGI("prefill: encoding image chunk %zu/%zu", i + 1, n_chunks);
+            const int64_t t_enc = ggml_time_us();
+            s->enc_start_us.store(t_enc);
+            s->enc_last_us.store(t_enc);
+            s->eval_nodes.store(0);
+            s->enc_group_start.store(0);
+            rc = mtmd_encode_chunk(s->mctx, chunk);
+            LOGI("prefill: vision encode %s in %.2fs",
+                 rc == 0 ? "ok" : "FAILED", (ggml_time_us() - t_enc) / 1e6);
+            if (rc != 0) break;
+            if (s->should_stop()) { rc = -1; break; }
+
+            float * embd = mtmd_get_output_embd(s->mctx);
+            if (!embd) {
+                set_error("The vision encoder returned no embeddings.");
+                rc = -1;
+                break;
+            }
+            const int64_t t_dec = ggml_time_us();
+            LOGI("prefill: feeding image embeddings to the decoder");
+            rc = mtmd_helper_decode_image_chunk(s->mctx, s->lctx, chunk, embd,
+                                                n_past, /*seq_id=*/0, s->n_batch,
+                                                &n_past, nullptr, nullptr);
+            LOGI("prefill: image decode %s in %.2fs",
+                 rc == 0 ? "ok" : "FAILED", (ggml_time_us() - t_dec) / 1e6);
+            if (rc != 0) break;
+        } else {
+            rc = mtmd_helper_eval_chunk_single(s->mctx, s->lctx, chunk,
+                                               n_past, /*seq_id=*/0, s->n_batch,
+                                               /*logits_last=*/last, &n_past);
+            if (rc != 0) break;
         }
-        rc = mtmd_helper_eval_chunk_single(s->mctx, s->lctx, chunk,
-                                           n_past, /*seq_id=*/0, s->n_batch,
-                                           /*logits_last=*/last, &n_past);
-        if (rc != 0) break;
     }
     LOGI("prefill: %zu chunks, n_past=%d, %.2fs%s", n_chunks, (int) n_past,
          (ggml_time_us() - t_prefill) / 1e6, s->cancelled.load() ? " (cancelled)" : "");

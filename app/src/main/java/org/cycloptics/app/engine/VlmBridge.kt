@@ -25,6 +25,7 @@ object VlmBridge {
         nCtx: Int,
         nBatch: Int,
         imageMaxTokens: Int,
+        visionMode: Int,
     ): Long
 
     external fun nativeRecognize(
@@ -38,6 +39,16 @@ object VlmBridge {
 
     external fun nativeCancel(handle: Long)
     external fun nativeFree(handle: Long)
+
+    /**
+     * Bit flags for the vision encoder, mirrored in vlm_jni.cpp.
+     * Flash attention and the cancellation checkpoints are switchable so a
+     * slow device can be A/B tested without a new build.
+     */
+    object VisionMode {
+        const val FLASH_ATTN = 1
+        const val CHECKPOINTS = 2
+    }
 
     /** Task prompts understood by PaddleOCR-VL 1.5 / 1.6. */
     object Task {
@@ -98,8 +109,11 @@ object VlmBridge {
         contextSize: Int,
         batchSize: Int,
         imageMaxTokens: Int,
+        visionMode: Int,
     ): Session {
-        val h = nativeCreate(textPath, mmprojPath, threads, contextSize, batchSize, imageMaxTokens)
+        val h = nativeCreate(
+            textPath, mmprojPath, threads, contextSize, batchSize, imageMaxTokens, visionMode,
+        )
         if (h == 0L) throw VlmException(nativeLastError().ifBlank { "Could not load the model" })
         return Session(h)
     }

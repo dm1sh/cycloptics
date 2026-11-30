@@ -73,6 +73,8 @@ class OcrEngine(
                 contextSize = settings.contextSize,
                 batchSize = settings.batchSize,
                 imageMaxTokens = settings.imageMaxTokens,
+                visionMode = (if (settings.visionFlashAttn) VlmBridge.VisionMode.FLASH_ATTN else 0) or
+                    (if (settings.visionCheckpoints) VlmBridge.VisionMode.CHECKPOINTS else 0),
             )
         }
         onStatus("Models ready")
@@ -168,6 +170,10 @@ class OcrEngine(
 
             val crop = prepareCrop(page, region.box)
             val task = taskFor(region.label)
+            val tRegion = System.currentTimeMillis()
+            Log.i(TAG, "region ${i + 1}/${usable.size} ${region.label} " +
+                "box=${region.box.width().toInt()}x${region.box.height().toInt()} " +
+                "crop=${crop.width}x${crop.height} task=$task")
             val raw = try {
                 session.recognize(crop, task, settings.maxNewTokens)
             } catch (e: CancellationException) {
@@ -178,6 +184,8 @@ class OcrEngine(
             } finally {
                 if (crop !== page) crop.recycle()
             }
+            Log.i(TAG, "region ${i + 1} done in ${System.currentTimeMillis() - tRegion}ms, " +
+                "${raw.length} chars")
             val block = render(region.label, raw)
             if (block.isNotBlank()) parts += block
         }

@@ -1,0 +1,12 @@
+Diagnostics for the stalled encoder, plus a UI freeze fix.
+
+* Fixed logging: mtmd's helper library keeps its own logger, which defaulted to
+  stderr and was discarded on Android. Its encode timings and decode errors are
+  now visible in the log.
+* The vision encode and the image-embedding decode are timed separately, and each
+  encoder node group is logged with its op and shape, so a stall names its cause.
+* Two new switches under Settings > Vision encoder diagnostics: flash attention
+  and interruptible encoder, for A/B testing a slow device.
+* Per-image time limit lowered from 180 s to 60 s.
+* Unloading models no longer runs on the UI thread, so changing a setting during
+  a stalled run cannot freeze the app.

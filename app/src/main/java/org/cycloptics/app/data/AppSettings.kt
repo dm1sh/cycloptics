@@ -15,6 +15,10 @@ data class AppSettings(
     // the whole-page fallback is bounded separately by FALLBACK_MAX_PIXELS.
     val imageMaxTokens: Int = 1280,
     val layoutThreshold: Float = 0.5f,
+    // Encoder A/B switches. Both default to the fast path; turning one off is a
+    // diagnostic for a device where the vision encode is pathologically slow.
+    val visionFlashAttn: Boolean = true,
+    val visionCheckpoints: Boolean = true,
     val useNnapi: Boolean = false,
     val dropPageFurniture: Boolean = true,
     val embedFigures: Boolean = true,
@@ -50,6 +54,8 @@ class SettingsRepository(context: Context) {
             maxNewTokens = prefs.getInt("maxNewTokens", d.maxNewTokens),
             imageMaxTokens = prefs.getInt("imageMaxTokens", d.imageMaxTokens),
             layoutThreshold = prefs.getFloat("layoutThreshold", d.layoutThreshold),
+            visionFlashAttn = prefs.getBoolean("visionFlashAttn", d.visionFlashAttn),
+            visionCheckpoints = prefs.getBoolean("visionCheckpoints", d.visionCheckpoints),
             useNnapi = prefs.getBoolean("useNnapi", d.useNnapi),
             dropPageFurniture = prefs.getBoolean("dropPageFurniture", d.dropPageFurniture),
             embedFigures = prefs.getBoolean("embedFigures", d.embedFigures),
@@ -69,6 +75,8 @@ class SettingsRepository(context: Context) {
             .putInt("maxNewTokens", next.maxNewTokens)
             .putInt("imageMaxTokens", next.imageMaxTokens)
             .putFloat("layoutThreshold", next.layoutThreshold)
+            .putBoolean("visionFlashAttn", next.visionFlashAttn)
+            .putBoolean("visionCheckpoints", next.visionCheckpoints)
             .putBoolean("useNnapi", next.useNnapi)
             .putBoolean("dropPageFurniture", next.dropPageFurniture)
             .putBoolean("embedFigures", next.embedFigures)

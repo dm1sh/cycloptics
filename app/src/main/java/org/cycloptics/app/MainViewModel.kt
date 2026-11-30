@@ -78,28 +78,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             before.contextSize != after.contextSize ||
             before.batchSize != after.batchSize ||
             before.imageMaxTokens != after.imageMaxTokens ||
+            before.visionFlashAttn != after.visionFlashAttn ||
+            before.visionCheckpoints != after.visionCheckpoints ||
             before.useNnapi != after.useNnapi
         if (needsReload) releaseEngine()
     }
 
+    /**
+     * Detaches the engine and frees it off the caller's thread. nativeFree takes
+     * the session mutex, which a running encode holds, so closing inline would
+     * freeze the UI exactly when someone is trying to escape a slow run.
+     */
     fun releaseEngine() {
-        engine?.close()
+        val e = engine ?: return
         engine = null
         _ui.value = _ui.value.copy(engineLoaded = false)
+        e.cancel()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { e.close() } }
     }
 
     /**
      * Drops the working copies of the models. The engine has to go first: it
-     * holds mmap'd handles into those files.
+     * holds mmap'd handles into those files, so the delete waits for the close.
      */
     fun clearPreparedModels() {
-        releaseEngine()
-        val freed = org.cycloptics.app.data.ModelFiles.clear(getApplication())
-        cachedModelBytes.value = 0L
-        _ui.value = _ui.value.copy(
-            notice = if (freed > 0) "Freed ${freed / (1024 * 1024)} MB of prepared model copies."
-                     else "Nothing to clear.",
-        )
+        val e = engine
+        engine = null
+        _ui.value = _ui.value.copy(engineLoaded = false)
+        e?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { e?.close() }
+            val freed = org.cycloptics.app.data.ModelFiles.clear(getApplication())
+            cachedModelBytes.value = 0L
+            _ui.value = _ui.value.copy(
+                notice = if (freed > 0) "Freed ${freed / (1024 * 1024)} MB of prepared model copies."
+                         else "Nothing to clear.",
+            )
+        }
     }
 
     fun refreshCachedModelBytes() {

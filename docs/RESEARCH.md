@@ -333,3 +333,56 @@ yields zero. `im_shape`, `image` and `scale_factor` are named inputs, so the
 `nameFor()` fallback never engages. The one robustness fix was to skip non-float
 outputs in `findBoxOutput` before asking for a float buffer — the model also
 emits int32 class ids and `[N,200,200]` masks.
+
+## 9. The v1.0.3 report: a 174-token crop still stalled
+
+v1.0.3 confirmed the earlier fixes on device — `DOTPROD = 1`, `FP16_VA = 1`,
+`flash attention is enabled`, layout returning 9 regions / 7 usable in 2.2 s —
+and then stalled on the *first* region, a `paragraph_title` cropped to 812x168.
+That is 696 patches / 174 merged tokens, roughly 0.63 TFLOP for the whole ViT.
+119 s with no output is under 5 GFLOP/s, i.e. a few percent of what a Pixel 9
+should do. So the remaining problem is not image size.
+
+### 9.1 Why the log could not tell us where it stopped
+
+`mtmd-helper.cpp` does **not** use mtmd's logger. It has its own
+`mtmd_helper_logger g_logger` in `mtmd-helper-common.h`, whose `log_callback`
+defaults to `fputs(text, stderr)`. `mtmd_log_set()` only assigns
+`g_logger_state` inside `mtmd.cpp` and never touches the helper's logger.
+
+On Android stderr is discarded, so every helper log was invisible — including
+`encoding image slice...`, `image slice encoded in N ms`, and all of its decode
+error messages. The last visible line was therefore `encode: copying image …`
+from `mtmd-subcontext.cpp` (a different TU, correctly routed), and the absence of
+anything after it was **not** evidence that the encoder was the thing hanging.
+The image-embedding decode was equally silent.
+
+Fix: call **`mtmd_helper_log_set()`**, which sets both loggers (`mtmd-helper.h:76`
+— "Note: this also call mtmd_log_set() internally"). Also note
+`mtmd_context_params.print_timings` is stored and never read at this commit, so
+it produces no output at all; setting it is not a substitute.
+
+### 9.2 Making the next report decisive
+
+* Encode and decode are timed separately in our own JNI, mirroring upstream's
+  `mtmd_helper_eval_chunk_single` exactly (`mtmd_encode_chunk` →
+  `mtmd_get_output_embd` → `mtmd_helper_decode_image_chunk`). Upstream ignores
+  `logits_last` for image chunks, so the split is semantically identical.
+* The `cb_eval` checkpoint now logs the node range, op, tensor name and shape
+  *before* computing each group, and the elapsed time after. A wedged group is
+  named by the last line; a slow one is named by its delta. Interval lowered
+  from 16 to 8 nodes for resolution.
+* Per-region crop size, task and duration are logged by `OcrEngine`.
+* The per-image deadline is 60 s rather than 180 s.
+* Two A/B switches in Settings — **Flash attention** and **Interruptible
+  encoder** — pass a bitfield to `nativeCreate`. v1.0.2 tested FA-off *without*
+  dotprod and v1.0.3 tested FA-on *with* it; the other two combinations had never
+  been run on device. Changing either releases the session.
+
+### 9.3 A UI freeze found on the way
+
+`releaseEngine()` called `engine.close()` inline, and `nativeFree` takes the
+session mutex that a running encode holds. Opening Settings and toggling anything
+during a stalled run would therefore block the main thread. Both `releaseEngine()`
+and `clearPreparedModels()` now cancel and close on `Dispatchers.IO`, with the
+model-file delete sequenced after the close so it cannot race the mmap.
