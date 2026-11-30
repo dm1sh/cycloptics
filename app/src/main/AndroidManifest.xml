@@ -23,21 +23,6 @@
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
-    <!--
-      LiteRT-LM's GPU backend is OpenCL, and since Android 12 an app must declare
-      a vendor library before the linker will hand it over. The name differs per
-      SoC: Google Tensor exposes libOpenCL-pixel.so, Qualcomm libOpenCL-car.so,
-      everyone else libOpenCL.so. Without these the delegate falls back silently
-      and the app runs on CPU while the UI says GPU.
-
-      required="false" on every one, so the app still installs on devices that
-      have none of them. These grant no permission and no network access.
-    -->
-    <uses-native-library android:name="libOpenCL.so" android:required="false" />
-    <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
-    <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
-    <uses-native-library android:name="libvndksupport.so" android:required="false" />
-
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.software.picture_in_picture" android:required="false" />
 
@@ -57,6 +42,21 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Cycloptics"
         tools:targetApi="34">
+
+        <!--
+          LiteRT-LM's GPU backend is OpenCL, and since Android 12 an app must declare
+          a vendor library before the linker will hand it over. The name differs per
+          SoC: Google Tensor exposes libOpenCL-pixel.so, Qualcomm libOpenCL-car.so,
+          everyone else libOpenCL.so. Without these the delegate falls back silently
+          and the app runs on CPU while the UI says GPU.
+
+          required="false" on every one, so the app still installs on devices that
+          have none of them. These grant no permission and no network access.
+        -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
 
         <activity
             android:name=".MainActivity"
