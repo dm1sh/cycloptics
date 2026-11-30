@@ -11,6 +11,8 @@ data class AppSettings(
     val contextSize: Int = 8192,
     val batchSize: Int = 512,
     val maxNewTokens: Int = 1536,
+    // The model's own maximum. Region crops are small, so this is rarely hit;
+    // the whole-page fallback is bounded separately by FALLBACK_MAX_PIXELS.
     val imageMaxTokens: Int = 1280,
     val layoutThreshold: Float = 0.5f,
     val useNnapi: Boolean = false,

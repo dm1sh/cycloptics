@@ -49,6 +49,10 @@ class OcrEngine(
         val textEntry = models.text ?: throw OcrException("No recognizer decoder selected.")
         val mmprojEntry = models.mmproj ?: throw OcrException("No vision tower (mmproj) selected.")
 
+        // Refuse before touching native code if the CPU cannot run this build.
+        CpuFeatures.requireSupported()
+        Log.i(TAG, "cpu: ${CpuFeatures.describe()}")
+
         // The native loaders need real paths, so each pick is copied into our
         // own cache once and reused after that. See ModelFiles for why a SAF
         // descriptor cannot be handed to them directly.
@@ -113,14 +117,31 @@ class OcrEngine(
         val session = vlm ?: throw OcrException("Recognizer is not loaded.")
 
         onStatus("Analysing layout…")
-        val regions = analyzer.analyze(page, settings.layoutThreshold)
-        val usable = regions.filter { !(settings.dropPageFurniture && it.label in FURNITURE) }
+        val tLayout = System.currentTimeMillis()
+        // Ask for a lower threshold than we display at, so a page whose regions
+        // are all faint still gets cropped instead of falling back to one huge
+        // whole-page encode.
+        val regions = analyzer.analyze(page, min(settings.layoutThreshold, RELAXED_THRESHOLD))
+        val strict = regions.filter {
+            it.score >= settings.layoutThreshold &&
+                !(settings.dropPageFurniture && it.label in FURNITURE)
+        }
+        val usable = strict.ifEmpty {
+            regions.filter { !(settings.dropPageFurniture && it.label in FURNITURE) }
+        }
+        Log.i(TAG, "layout: ${page.width}x${page.height} -> ${regions.size} regions, " +
+            "${usable.size} usable in ${System.currentTimeMillis() - tLayout}ms " +
+            "[${regions.joinToString { "${it.label}:${"%.2f".format(it.score)}" }}]")
 
         if (usable.isEmpty()) {
             // A blank layout result usually means a photo of a single paragraph or
             // a scan the detector did not like. Whole-page OCR is a sane fallback.
             onStatus("No regions found — reading the whole page…")
-            val text = session.recognize(prepareCrop(page, null), VlmBridge.Task.OCR, settings.maxNewTokens)
+            // The whole page is the worst case for the vision encoder: cost grows
+            // with the square of the patch count. Cap it harder than a region crop.
+            val text = session.recognize(
+                prepareFallback(page), VlmBridge.Task.OCR, settings.maxNewTokens,
+            )
             return PageOutcome(
                 markdown = normalizeMath(text).trim(),
                 regionCount = 0,
@@ -202,6 +223,27 @@ class OcrEngine(
         .trim()
 
     /**
+     * Whole-page fallback. Bounded by *area*, not by the long edge, so a tall
+     * portrait page cannot sneak past the limit: encoder attention is quadratic
+     * in the patch count, and patches are area / 196.
+     */
+    private fun prepareFallback(page: Bitmap): Bitmap {
+        val capped = downscale(page, MAX_FALLBACK_EDGE)
+        val px = capped.width.toLong() * capped.height.toLong()
+        if (px <= FALLBACK_MAX_PIXELS) return capped
+        val k = kotlin.math.sqrt(FALLBACK_MAX_PIXELS.toDouble() / px)
+        val out = Bitmap.createScaledBitmap(
+            capped,
+            (capped.width * k).roundToInt().coerceAtLeast(1),
+            (capped.height * k).roundToInt().coerceAtLeast(1),
+            true,
+        )
+        if (out !== capped && capped !== page) capped.recycle()
+        Log.i(TAG, "fallback: ${page.width}x${page.height} -> ${out.width}x${out.height}")
+        return out
+    }
+
+    /**
      * Crops with a small margin, then normalises the size. Very small crops are
      * upscaled (the encoder needs strokes, not a handful of pixels) and very
      * large ones are capped so a single figure cannot blow up the patch count.
@@ -256,6 +298,10 @@ class OcrEngine(
     companion object {
         private const val TAG = "OcrEngine"
         private const val MAX_CROP_EDGE = 1600
+        // Whole-page fallback only: ~3000 patches / ~760 merged tokens.
+        private const val MAX_FALLBACK_EDGE = 1400
+        private const val FALLBACK_MAX_PIXELS = 600_000L
+        private const val RELAXED_THRESHOLD = 0.3f
         private const val MIN_CROP_EDGE = 48
 
         private val FURNITURE = setOf("header", "footer", "number", "content")

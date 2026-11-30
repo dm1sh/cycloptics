@@ -222,3 +222,114 @@ KB rather than a codec zoo.
 * `PT-Perkasa-Pilar-Utama/ppu-doclayout` — independent confirmation of the ONNX I/O contract
 * F-Droid Inclusion Policy — f-droid.org/docs/Inclusion_Policy/
 * ONNX Runtime GitHub removal, Nov 2026 — corroborated by multiple independent issue reports
+
+## 8. Why recognition looked like a hang (v1.0.2 -> v1.0.3)
+
+Reported on a Pixel 9: after `No regions found — reading the whole page…` the app
+span the CPU for over ten minutes and Cancel did nothing. Three independent
+causes, all in our own configuration rather than upstream bugs.
+
+### 8.1 Flash attention was silently off in the vision tower
+
+`mtmd_context_params.flash_attn_type` defaults to `LLAMA_FLASH_ATTN_TYPE_AUTO`,
+but AUTO is resolved to ENABLED **only inside `mtmd_subcontext::warmup()`**
+(`tools/mtmd/mtmd-subcontext.cpp:179-213`). We had set `mcp.warmup = false` to save
+startup time, so `flash_attn_type` stayed AUTO forever, and `build_attn()` tests
+`== MTMD_FLASH_ATTN_TYPE_ENABLED` (`mtmd-graph.cpp:583`). The result was the
+non-flash branch:
+
+```
+kq = ggml_mul_mat(k, q)            // [n_patches, n_patches, n_head] f32
+kq = ggml_soft_max_ext(kq, ...)    // a second tensor of the same size
+```
+
+PaddleOCR-VL's ViT attends over **all** patches (`models/paddleocr.cpp` calls
+`build_vit` with no windowing). At the logged 1484x644 page, `n_patches = 4876`
+and `n_head = 16`, so `kq` alone is 4876² x 16 x 4 B ≈ **1.52 GB**, doubled by the
+softmax output, per layer, 27 layers. That is both gigabytes of scratch and a
+softmax over 380 M elements per layer.
+
+Fix: `mcp.warmup = true`. PaddleOCR-VL pins its warmup to 28x28 patches
+(`mtmd-model.cpp:1219`, "avoid OOM on warmup"), so it costs about a second and
+probes the real backend, falling back cleanly if flash attention is unsupported.
+Forcing ENABLED would skip that probe; AUTO plus warmup is the safer equivalent.
+
+### 8.2 The native build had no `-march` at all
+
+With `GGML_NATIVE=OFF`, `ggml/src/ggml-cpu/CMakeLists.txt:209-253` appends an
+architecture flag **only** if `GGML_CPU_ARM_ARCH` or `GGML_CPU_ALL_VARIANTS` is
+set. We set neither, so the NDK default (baseline `armv8-a`) applied and
+`GGML_USE_DOTPROD` / `GGML_USE_FP16_VECTOR_ARITHMETIC` were never defined — every
+fast kernel compiled out.
+
+Fix: `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16` for `arm64-v8a`, overridable with
+`-Pcycloptics.armArch=…`. `GGML_CPU_ALL_VARIANTS` would give runtime dispatch but
+requires `GGML_BACKEND_DL` and is mutually exclusive with `GGML_CPU_ARM_ARCH`
+(`ggml/src/CMakeLists.txt:489-494`) — a packaging change we did not need.
+
+Because that raises the instruction-set floor, `engine/CpuFeatures.kt` reads
+`/proc/cpuinfo` (`asimddp`, `asimdhp`) and refuses with a sentence before any
+native call, rather than letting an ARMv8.0 phone die with SIGILL. An unreadable
+cpuinfo is treated as unknown, not unsupported. `llama_print_system_info()` is
+logged at session creation so the active kernels are visible in logcat.
+
+Threads stay at half the visible cores. On big.LITTLE, adding the little cores
+makes ggml wait on stragglers; four big cores beat six mixed ones.
+
+### 8.3 Cancel could not interrupt the encoder
+
+`mtmd_context_params.progress_callback` is **model-loading only** — `mtmd.cpp:942`
+forwards it to `model_params`, and the header says returning false aborts *model
+loading*. It cannot stop an encode.
+
+The real hook is `mtmd_context_params.cb_eval`, a
+`ggml_backend_sched_eval_callback` forwarded to the scheduler at `mtmd.cpp:964`.
+
+Its semantics are easy to get backwards, and getting them backwards is worse
+than the original bug. In `ggml_backend_sched_compute_splits()`
+(`ggml-backend.cpp:2258-2288`) the `ask=true` call means "do you need this node's
+data?": every node we **decline** is batched into a single compute call, and every
+node we **accept** forces a compute boundary plus a `ggml_backend_synchronize`.
+Only the `ask=false` call can abort, by returning false.
+
+So accepting every node — the obvious reading of "return true to continue" —
+serialises the 927-node vision graph into 927 synchronised single-node computes.
+Declining every node is fast but gives no cancellation point at all, because the
+whole scan happens before any compute.
+
+We accept only every 16th node, and immediately when a stop is pending. That is
+58 compute calls for the logged graph instead of 927, and cancellation lands
+within 16 nodes. `tests/eval_cb_test.cpp` replays the upstream loop against this
+policy and asserts both properties:
+
+```
+g++ -std=c++17 -O1 -o eval_cb_test tests/eval_cb_test.cpp && ./eval_cb_test
+```
+
+Alongside that:
+* `llama_context_params.abort_callback` interrupts `llama_decode`.
+* The prompt is walked chunk by chunk with `mtmd_helper_eval_chunk_single`
+  instead of one uninterruptible `mtmd_helper_eval_chunks`.
+* `MainViewModel.cancelRun()` updates the UI immediately and bumps a run epoch,
+  so a cancelled coroutine cannot overwrite a newer run's state.
+
+### 8.4 Bounding the worst case
+
+* The whole-page fallback is capped by **area** (`FALLBACK_MAX_PIXELS = 600_000`,
+  about 3000 patches / 760 merged tokens), not by the long edge — a portrait page
+  otherwise slips past an edge cap with twice the patches.
+* Any single image is abandoned after 180 s via the same eval callback, with a
+  message naming the vision token budget as the remedy.
+* Layout is queried at `min(threshold, 0.3)` and the strict-threshold subset is
+  preferred, so a page of faint detections gets cropped instead of triggering the
+  expensive fallback.
+
+### 8.5 What was *not* wrong
+
+The layout preprocessing was verified against the real 130 MB ONNX model on a
+host with ORT 1.32.0, using the app's exact tensors: correct regions on portrait,
+landscape, blurred/noisy/tilted and plain-paragraph inputs; only a blank page
+yields zero. `im_shape`, `image` and `scale_factor` are named inputs, so the
+`nameFor()` fallback never engages. The one robustness fix was to skip non-float
+outputs in `findBoxOutput` before asking for a float buffer — the model also
+emits int32 class ids and `[N,200,200]` masks.

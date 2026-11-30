@@ -5,6 +5,7 @@ import android.graphics.RectF
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import java.io.Closeable
 import java.nio.FloatBuffer
 import kotlin.math.max
@@ -107,6 +108,10 @@ class LayoutAnalyzer private constructor(
         for (i in 0 until result.size()) {
             val value = result.get(i)
             val tensor = value as? OnnxTensor ?: continue
+            // PP-DocLayoutV3 also emits int32 class ids and [N,200,200] masks.
+            // Asking one of those for a float buffer throws, so check the type
+            // before the shape.
+            if (tensor.info.type != TensorInfo.OnnxTensorType.ONNX_TENSOR_TYPE_FLOAT) continue
             val shape = tensor.info.shape
             if (shape.isEmpty()) continue
             val cols = shape.last()

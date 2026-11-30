@@ -60,6 +60,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var engine: OcrEngine? = null
     private var job: Job? = null
+    // Bumped on every launch and on cancel, so a cancelled coroutine that is
+    // still unwinding cannot overwrite the state of a newer run.
+    private var runEpoch = 0
     private var pendingCameraUri: Uri? = null
 
     fun navigate(screen: Screen) { _ui.value = _ui.value.copy(screen = screen, error = null) }
@@ -155,6 +158,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             editMode = false, dirty = false, error = null, stats = "",
         )
 
+        val epoch = ++runEpoch
         job = viewModelScope.launch(Dispatchers.Default) {
             var source: PageSource? = null
             val started = System.currentTimeMillis()
@@ -199,6 +203,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 val secs = (System.currentTimeMillis() - started) / 1000.0
+                if (epoch != runEpoch) return@launch
                 _ui.value = _ui.value.copy(
                     running = false,
                     status = "Done",
@@ -212,13 +217,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 if (!cfg.keepModelLoaded) releaseEngine()
             } catch (_: CancellationException) {
-                _ui.value = _ui.value.copy(running = false, status = "Cancelled", notice = "Run cancelled.")
+                if (epoch == runEpoch) {
+                    _ui.value = _ui.value.copy(running = false, status = "Cancelled", notice = "Run cancelled.")
+                }
             } catch (t: Throwable) {
-                _ui.value = _ui.value.copy(
-                    running = false,
-                    status = "Failed",
-                    error = t.message ?: t.javaClass.simpleName,
-                )
+                if (epoch == runEpoch) {
+                    _ui.value = _ui.value.copy(
+                        running = false,
+                        status = "Failed",
+                        error = t.message ?: t.javaClass.simpleName,
+                    )
+                }
             } finally {
                 runCatching { source?.close() }
             }
@@ -226,8 +235,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelRun() {
+        if (!_ui.value.running) return
+        // Signal the engine and update the UI straight away. The native call may
+        // still be inside the vision encoder, which has no abort hook, so waiting
+        // for it to return would make the button look dead.
+        runEpoch++
         engine?.cancel()
         job?.cancel()
+        job = null
+        _ui.value = _ui.value.copy(
+            running = false,
+            status = "Cancelled",
+            notice = "Cancelled. Anything already recognised is kept.",
+        )
     }
 
     fun setEditMode(on: Boolean) { _ui.value = _ui.value.copy(editMode = on) }

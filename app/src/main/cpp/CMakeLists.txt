@@ -42,7 +42,22 @@ set(BUILD_SHARED_LIBS     OFF CACHE BOOL "" FORCE)
 
 set(GGML_NATIVE           OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP           OFF CACHE BOOL "" FORCE)
-set(GGML_LLAMAFILE        OFF CACHE BOOL "" FORCE)
+set(GGML_LLAMAFILE        ON  CACHE BOOL "" FORCE)
+
+# Critical for ARM performance. With GGML_NATIVE=OFF, ggml's CPU CMake appends
+# no -march at all unless GGML_CPU_ARM_ARCH is set, so the toolchain default
+# (armv8-a) wins and GGML_USE_DOTPROD / GGML_USE_FP16_VECTOR_ARITHMETIC are never
+# defined -- every fast kernel is compiled out. armv8.2-a+dotprod+fp16 is the
+# baseline for essentially any phone that can host a 1B VLM; CpuFeatures.kt
+# checks it at runtime and refuses politely on older silicon instead of letting
+# the process die with SIGILL.
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    if(NOT DEFINED CYCLOPTICS_ARM_ARCH OR CYCLOPTICS_ARM_ARCH STREQUAL "")
+        set(CYCLOPTICS_ARM_ARCH "armv8.2-a+dotprod+fp16")
+    endif()
+    set(GGML_CPU_ARM_ARCH "${CYCLOPTICS_ARM_ARCH}" CACHE STRING "" FORCE)
+    message(STATUS "Cycloptics: ggml ARM arch = ${GGML_CPU_ARM_ARCH}")
+endif()
 set(GGML_BACKEND_DL       OFF CACHE BOOL "" FORCE)
 set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
 set(GGML_BUILD_TESTS      OFF CACHE BOOL "" FORCE)

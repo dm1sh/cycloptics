@@ -48,6 +48,11 @@ val hasSigningKey = signingStoreFile != null && signingStorePassword != null &&
 val abiList = (project.findProperty("cycloptics.abis") as String? ?: "arm64-v8a")
     .split(",", ";").map { it.trim() }.filter { it.isNotEmpty() }
 val useVulkan = (project.findProperty("cycloptics.vulkan") as String? ?: "OFF").uppercase()
+// ggml adds NO -march flag when GGML_NATIVE=OFF and this is unset, so the NDK
+// default (baseline armv8-a) is used and every dotprod / fp16 / i8mm kernel is
+// compiled out. That is a several-fold slowdown on modern phones. See
+// docs/RESEARCH.md and CpuFeatures for the runtime guard this requires.
+val armArch = (project.findProperty("cycloptics.armArch") as String? ?: "armv8.2-a+dotprod+fp16")
 
 android {
     namespace = "org.cycloptics.app"
@@ -58,8 +63,8 @@ android {
         applicationId = "org.cycloptics.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         ndk { abiFilters += abiList }
 
@@ -71,6 +76,7 @@ android {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
                     "-DCYCLOPTICS_VULKAN=$useVulkan",
+                    "-DCYCLOPTICS_ARM_ARCH=$armArch",
                     "-DCYCLOPTICS_LLAMA_DIR=${rootProject.file("third_party/llama.cpp").absolutePath}",
                     "-DCYCLOPTICS_DJVU_DIR=${rootProject.file("third_party/djvulibre").absolutePath}",
                 )

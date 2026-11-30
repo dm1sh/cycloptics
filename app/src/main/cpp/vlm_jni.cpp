@@ -30,6 +30,13 @@ namespace {
 
 thread_local std::string g_last_error;
 
+// Hard ceiling for one image, so a slow device fails with an explanation rather
+// than spinning forever. Generous: a whole page should take well under this.
+constexpr int64_t kRecognizeDeadlineUs = 180 * 1000000;
+
+// How often to give ggml a chance to stop mid-encode. See the cb_eval comment.
+constexpr int64_t kEvalCheckpointNodes = 16;
+
 void set_error(const std::string & msg) {
     g_last_error = msg;
     LOGE("%s", msg.c_str());
@@ -43,7 +50,22 @@ struct Session {
     llama_sampler     * smpl   = nullptr;
     int                 n_batch = 512;
     std::atomic<bool>   cancelled{false};
+    // Wall-clock guard. ggml calls the eval callback per node, so this also
+    // bounds a single uninterruptible-by-design encode pass.
+    std::atomic<int64_t> deadline_us{0};
+    std::atomic<bool>   timed_out{false};
+    std::atomic<int64_t> eval_nodes{0};
     std::mutex          mu;
+
+    bool should_stop() {
+        if (cancelled.load()) return true;
+        const int64_t dl = deadline_us.load();
+        if (dl > 0 && ggml_time_us() > dl) {
+            timed_out.store(true);
+            return true;
+        }
+        return false;
+    }
 };
 
 // Route llama.cpp / ggml logging into logcat instead of stderr.
@@ -119,6 +141,13 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
     cp.n_threads       = threads > 0 ? threads : 4;
     cp.n_threads_batch = cp.n_threads;
     cp.embeddings      = false;
+    // Lets Cancel and the deadline interrupt llama_decode mid-graph instead of
+    // only between sampled tokens. The vision encoder is covered separately by
+    // mcp.cb_eval below.
+    cp.abort_callback      = [](void * data) -> bool {
+        return static_cast<Session *>(data)->should_stop();
+    };
+    cp.abort_callback_data = s;
 
     s->lctx = llama_init_from_model(s->model, cp);
     if (!s->lctx) {
@@ -131,10 +160,36 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
 
     mtmd_context_params mcp = mtmd_context_params_default();
     mcp.use_gpu        = false;
-    mcp.print_timings  = false;
     mcp.n_threads      = cp.n_threads;
-    mcp.warmup         = false;   // warmup costs seconds and buys nothing here
+    // Warmup is NOT optional here. mtmd resolves flash_attn AUTO -> ENABLED only
+    // inside warmup(); with warmup off, AUTO falls through to the non-flash
+    // branch of build_attn(), which materialises the whole
+    // [n_patches x n_patches x n_head] score matrix -- ~1.5 GB at 4876 patches,
+    // twice over, per layer. That is what made a whole-page encode look like a
+    // hang. PaddleOCR-VL pins its warmup to 28x28 patches, so this costs about a
+    // second and probes the backend for real instead of us guessing.
+    mcp.warmup         = true;
     mcp.media_marker   = mtmd_default_marker();
+    mcp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    mcp.print_timings  = true;
+    // The only way to interrupt the vision encoder. The semantics matter:
+    // ggml_backend_sched_compute_splits() asks `callback(node, ask=true)` while
+    // scanning forward, and batches every node we decline into ONE compute call.
+    // Declining everything is fastest but uninterruptible; accepting everything
+    // gives a cancellation point per node but serialises the graph into ~900
+    // synchronised single-node computes, which is far slower than the encode
+    // itself. So accept only every kEvalCheckpointNodes-th node -- a handful of
+    // boundaries across the graph -- and immediately when a stop is pending.
+    // Returning false from the ask=false call is what actually aborts.
+    mcp.cb_eval = [](ggml_tensor *, bool ask, void * data) -> bool {
+        auto * sess = static_cast<Session *>(data);
+        if (ask) {
+            if (sess->should_stop()) return true;
+            return (sess->eval_nodes.fetch_add(1) + 1) % kEvalCheckpointNodes == 0;
+        }
+        return !sess->should_stop();
+    };
+    mcp.cb_eval_user_data = s;
     if (image_max_tokens > 0) mcp.image_max_tokens = image_max_tokens;
 
     const std::string mmproj_path = jstr(env, mmproj_path_);
@@ -163,6 +218,9 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
     // faster and reproducible.
     llama_sampler_chain_add(s->smpl, llama_sampler_init_greedy());
 
+    // Definitive proof of which SIMD kernels this build actually has: look for
+    // NEON / DOTPROD / FP16_VECTOR_ARITHMETIC here when triaging a slow device.
+    LOGI("ggml system info: %s", llama_print_system_info());
     LOGI("session ready (threads=%d n_ctx=%u n_batch=%d)", cp.n_threads, cp.n_ctx, s->n_batch);
     return reinterpret_cast<jlong>(s);
 }
@@ -186,6 +244,9 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
     }
     std::lock_guard<std::mutex> lock(s->mu);
     s->cancelled.store(false);
+    s->timed_out.store(false);
+    s->eval_nodes.store(0);
+    s->deadline_us.store(ggml_time_us() + kRecognizeDeadlineUs);
     g_last_error.clear();
 
     const jsize expected = (jsize) (width * height * 3);
@@ -243,12 +304,40 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
     llama_memory_clear(llama_get_memory(s->lctx), true);
     llama_sampler_reset(s->smpl);
 
+    // Walk the chunks ourselves rather than calling mtmd_helper_eval_chunks, so
+    // Cancel is honoured between chunks. mtmd_helper_eval_chunks would run the
+    // whole prompt -- including the expensive image encode -- uninterruptibly.
     llama_pos n_past = 0;
-    rc = mtmd_helper_eval_chunks(s->mctx, s->lctx, chunks,
-                                 /*n_past=*/0, /*seq_id=*/0,
-                                 s->n_batch, /*logits_last=*/true, &n_past);
+    const size_t n_chunks = mtmd_input_chunks_size(chunks);
+    int64_t t_prefill = ggml_time_us();
+    rc = 0;
+    for (size_t i = 0; i < n_chunks; i++) {
+        if (s->should_stop()) { rc = -1; break; }
+        const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks, i);
+        const bool last = (i + 1 == n_chunks);
+        if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
+            LOGI("prefill: encoding image chunk %zu/%zu", i + 1, n_chunks);
+        }
+        rc = mtmd_helper_eval_chunk_single(s->mctx, s->lctx, chunk,
+                                           n_past, /*seq_id=*/0, s->n_batch,
+                                           /*logits_last=*/last, &n_past);
+        if (rc != 0) break;
+    }
+    LOGI("prefill: %zu chunks, n_past=%d, %.2fs%s", n_chunks, (int) n_past,
+         (ggml_time_us() - t_prefill) / 1e6, s->cancelled.load() ? " (cancelled)" : "");
     mtmd_input_chunks_free(chunks);
     mtmd_bitmap_free(bmp);
+    if (s->timed_out.load()) {
+        set_error("Reading this image took longer than " +
+                  std::to_string(kRecognizeDeadlineUs / 1000000) +
+                  "s and was stopped. Lower the vision token budget in Settings, "
+                  "or crop a smaller part of the page.");
+        return nullptr;
+    }
+    if (s->cancelled.load()) {
+        set_error("Cancelled.");
+        return nullptr;
+    }
     if (rc != 0) {
         set_error("Prefill failed (code " + std::to_string(rc) +
                   "). The crop may be too large for the context window.");
@@ -259,9 +348,11 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
     const uint32_t ctx_size = llama_n_ctx_seq(s->lctx);
     std::string out;
     out.reserve(1024);
+    const int64_t t_decode = ggml_time_us();
+    int32_t produced = 0;
 
     for (int32_t i = 0; i < limit; i++) {
-        if (s->cancelled.load()) break;
+        if (s->should_stop()) break;
         if ((uint32_t) n_past >= ctx_size) break;
 
         llama_token tok = llama_sampler_sample(s->smpl, s->lctx, -1);
@@ -281,8 +372,12 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
             break;
         }
         n_past += 1;
+        produced++;
     }
 
+    const double secs = (ggml_time_us() - t_decode) / 1e6;
+    LOGI("decode: %d tokens in %.2fs (%.1f tok/s)%s", produced, secs,
+         secs > 0 ? produced / secs : 0.0, s->cancelled.load() ? " (cancelled)" : "");
     return env->NewStringUTF(out.c_str());
 }
 
