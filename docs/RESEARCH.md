@@ -951,3 +951,111 @@ the page it shows, keyed on the array so it decodes once.
 llama.cpp still times out at 60 s per region on the same page where LiteRT-LM
 finishes all seven in ~60 s total. §16 stands: the encoder's ~1 GFLOP/s is not
 matrix throughput (the self-test measures 17–31), and that gap is unexplained.
+
+## 18. Direct manipulation of the layout, and a queue that outlives the run
+
+The first layout tab (§17) made the dropped regions visible, but everything still
+went through a checkbox list and a page selector. This round makes the preview
+itself the control, and fixes three things that were structurally wrong.
+
+### The queue had to stop being a loop
+
+`recognizeRegions` walked a page's candidates twice and returned. That shape
+cannot serve the requirement "ticking an unprocessed rectangle must queue it, even
+if all other processing is finished" — once the function returned, there was
+nothing left to accept work.
+
+So the engine now exposes `recognizeOne(page, pageIndex, candidate, images,
+figureIndex)` and the ViewModel owns a **pump**: one coroutine per document
+session that asks `WorkQueue.nextRegion(...)` after every region and, when there is
+nothing to do, suspends on a conflated channel instead of exiting. Ticking a
+rectangle sends a signal; the pump wakes and scans again.
+
+`nextRegion` is a *scan*, not a snapshot list, and that is the whole design. It is
+re-evaluated between regions, so:
+
+* a tick mid-run joins the queue without interrupting the region in flight;
+* a tick after the run finished is still served;
+* a reorder takes effect on the very next region;
+* a removed page stops contributing work immediately.
+
+Layout analysis for **all** pages runs before any reading. Layout is ~2 s a page
+against ~9 s a region, so front-loading it means every page is visible,
+reorderable and removable before expensive reading is spent on it — which is what
+makes the cross button worth having.
+
+Because a late tick may need a page whose bitmap was recycled, the `PageSource`
+stays open for the session and pages are re-rendered on demand through a two-entry
+cache. Re-rendering is cheap next to reading; holding every page of a long
+document as a Bitmap is not affordable.
+
+Cancel now clears the queue and stops native work but **keeps the session**, so a
+rectangle ticked afterwards is still read. The engine resets its cancel flag at
+the start of each `recognize`. Two different `CancellationException`s arrive at
+that catch site — the engine's abort and a real coroutine cancellation — and they
+are told apart by `currentCoroutineContext().isActive`, not by exception class
+(`JobCancellationException` is internal to kotlinx.coroutines).
+
+### Ids must not follow position
+
+Region ids were already `pageIndex * 10_000 + detectionIndex`, assigned once at
+detection. Reordering permutes `LayoutPage.candidates` and touches nothing else, so
+`regionBlocks[id]` keeps pointing at the right text. Re-deriving ids from list
+position would silently swap two regions' text — the tests assert this explicitly.
+
+Page markers are now numbered by **position in the assembled document**, with
+`(source N)` appended when it differs, so a reordered document reads correctly and
+is still traceable to the file it came from.
+
+### Tapping the preview
+
+`LayoutHitTest` is pure Kotlin so the coordinate maths is host-tested. Two rules
+were not obvious:
+
+* **The caption is not a click target.** It is drawn lowered into the top of the
+  box, with a text shadow rather than a plate so it stays legible on white paper
+  and on a dark photograph. The strip it occupies is excluded from hit testing,
+  capped at half the box height so a short box does not become wholly dead.
+* **Smallest box wins.** With overlapping detections, a small rectangle inside a
+  large one has to stay reachable.
+
+Zoom is `transformable` + `graphicsLayer`, with the tap detector on the **outer,
+untransformed** Box. That placement matters: inside the graphicsLayer the tap
+coordinates would already be transformed, and every hit would be wrong when
+zoomed. `imagePoint` inverts the centre-pivoted zoom and then the
+`ContentScale.Fit` letterbox. Strokes and captions are divided by the zoom scale so
+they keep a constant size on screen instead of swelling over the rectangles.
+
+The tap callback is read through `rememberUpdatedState`, not by keying
+`pointerInput` on the scale — rekeying would cancel an in-flight tap on every zoom
+step.
+
+### Reordering by press and drag
+
+`detectDragGesturesAfterLongPress` on a drag handle. The long press is the point: a
+plain drag detector would swallow the vertical swipes the list needs to scroll.
+The handle is keyed on a **stable id**, never the index, because reordering changes
+the index and rekeying on it would cancel the drag after the first step.
+
+### Manual edits are an override, not a casualty
+
+Hand-edited Markdown is stored as `manualMarkdown` and wins over the assembly. A
+toggle, reorder or page removal that would regenerate it raises a dialog naming
+the action; confirming clears the override and applies, declining never applies it
+— which is what undoes the gesture. The toast is gone, replaced by a persistent
+banner in the Markdown tab with a "Use generated" escape hatch.
+
+### Two bugs found in review, not by the compiler
+
+* `finishIfIdle` read a `UiState` snapshot captured *before* `rebuildMarkdown()`, so
+  the empty-result explanation was computed from the previous document.
+* A failed region stayed in `readRegions`, so toggling it off and on could never
+  retry it. Clearing a failure now clears the read mark too.
+
+### Verification
+
+58 host assertions (up from 26) cover selection defaults, assembly, reordering with
+id stability, caption-aware hit testing, zoom/pan inversion, and the queue
+semantics including the tick-after-finish case. OTSL stays at 27. Compose and
+coroutines cannot be compiled here — no Android SDK — so the UI is verified by CI
+and needs a device for gesture feel.

@@ -1,8 +1,12 @@
+import kotlin.math.abs
 import org.cycloptics.app.engine.LayoutBox
 import org.cycloptics.app.engine.LayoutCandidate
 import org.cycloptics.app.engine.LayoutPage
 import org.cycloptics.app.engine.LayoutRules
+import org.cycloptics.app.engine.LayoutHitTest
 import org.cycloptics.app.engine.MarkdownAssembly
+import org.cycloptics.app.engine.Reorder
+import org.cycloptics.app.engine.WorkQueue
 
 /**
  * Selection defaults and Markdown assembly, checked against the scores from real
@@ -118,6 +122,118 @@ fun main() {
         firstOnly.startsWith("<!-- page 1 -->"))
     val single = MarkdownAssembly.document(listOf(p0), blocks, enabled, multiPage = false)
     check("  a single-page document has no marker", !single.contains("<!-- page"))
+
+    // ---- reordering: ids must not follow list position ----
+    println("\nreordering (ids must not follow position):")
+    val ra = LayoutCandidate(101, "text", 0.9f, LayoutBox(0f, 0f, 10f, 10f), 0, true)
+    val rb = LayoutCandidate(102, "text", 0.8f, LayoutBox(0f, 20f, 10f, 30f), 1, true)
+    val rc = LayoutCandidate(103, "text", 0.7f, LayoutBox(0f, 40f, 10f, 50f), 2, true)
+    val rp = LayoutPage(0, 100, 100, ByteArray(0), listOf(ra, rb, rc))
+    val rblocks = mapOf(101 to "first", 102 to "second", 103 to "third")
+    val allOn = mapOf(101 to true, 102 to true, 103 to true)
+    val moved = rp.withCandidates(Reorder.move(rp.candidates, 2, 0))
+    check("  ids are unchanged by a move", moved.candidates.map { it.id } == listOf(103, 101, 102))
+    check("  markdown follows the new order",
+        MarkdownAssembly.page(moved, rblocks, allOn) == "third\n\nfirst\n\nsecond",
+        MarkdownAssembly.page(moved, rblocks, allOn))
+    check("  each id still maps to its own text",
+        rblocks[moved.candidates.first().id] == "third")
+    check("  a move to the same index is a no-op", Reorder.move(rp.candidates, 1, 1) == rp.candidates)
+    check("  out-of-range moves are ignored", Reorder.move(rp.candidates, 0, 9) == rp.candidates)
+    check("  step clamps at the start", Reorder.step(rp.candidates, 0, -1) == rp.candidates)
+    check("  step clamps at the end", Reorder.step(rp.candidates, 2, 1) == rp.candidates)
+    check("  step moves one place", Reorder.step(rp.candidates, 0, 1).map { it.id } == listOf(102, 101, 103))
+    val rpages = listOf(rp, LayoutPage(1, 100, 100, ByteArray(0), listOf(ra)))
+    check("  pages reorder too", Reorder.move(rpages, 1, 0).map { it.pageIndex } == listOf(1, 0))
+    check("  the page marker follows document position, not source index",
+        MarkdownAssembly.document(Reorder.move(rpages, 1, 0), mapOf(101 to "x"), allOn, multiPage = true)
+            .startsWith("<!-- page 1"),
+        MarkdownAssembly.document(Reorder.move(rpages, 1, 0), mapOf(101 to "x"), allOn, multiPage = true)
+            .lineSequence().first())
+
+    // ---- tap hit testing ----
+    println("\ntap hit testing:")
+    val big = LayoutCandidate(1, "text", 0.9f, LayoutBox(0f, 0f, 100f, 100f), 0, true)
+    val small = LayoutCandidate(2, "title", 0.4f, LayoutBox(40f, 40f, 60f, 60f), 1, true)
+    val cands = listOf(big, small)
+    check("  a tap inside the small box picks the small one",
+        LayoutHitTest.hit(cands, 50f, 50f, 10f) == 2)
+    check("  a tap outside it picks the enclosing box",
+        LayoutHitTest.hit(cands, 10f, 80f, 10f) == 1)
+    check("  the small box's caption strip is not its click target",
+        LayoutHitTest.hit(cands, 50f, 42f, 10f) == 1)
+    check("  a tap on the big caption hits nothing",
+        LayoutHitTest.hit(cands, 10f, 3f, 10f) == null)
+    check("  a tap outside every box hits nothing",
+        LayoutHitTest.hit(cands, 200f, 200f, 10f) == null)
+    val short = LayoutCandidate(3, "text", 0.9f, LayoutBox(0f, 0f, 100f, 8f), 0, true)
+    check("  a short box stays tappable below its caption",
+        LayoutHitTest.hit(listOf(short), 50f, 6f, 20f) == 3)
+
+    // ---- zoom coordinate inversion ----
+    println("\nzoom coordinate inversion:")
+    // 200x100 view showing a 100x100 page: fit=1, letterboxed 50px each side.
+    val unzoomed = LayoutHitTest.imagePoint(100f, 50f, 200f, 100f, 1f, 0f, 0f, 100, 100)
+    check("  unzoomed centre maps to page centre",
+        unzoomed != null && abs(unzoomed[0] - 50f) < 0.01f && abs(unzoomed[1] - 50f) < 0.01f,
+        unzoomed?.toList().toString())
+    check("  a tap in the letterbox is outside the page",
+        LayoutHitTest.imagePoint(10f, 50f, 200f, 100f, 1f, 0f, 0f, 100, 100) == null)
+    val zoomed = LayoutHitTest.imagePoint(100f, 50f, 200f, 100f, 2f, 0f, 0f, 100, 100)
+    check("  zoom keeps the pivot fixed",
+        zoomed != null && abs(zoomed[0] - 50f) < 0.01f && abs(zoomed[1] - 50f) < 0.01f,
+        zoomed?.toList().toString())
+    val zoff = LayoutHitTest.imagePoint(110f, 50f, 200f, 100f, 2f, 0f, 0f, 100, 100)
+    check("  zoom scales the offset", zoff != null && abs(zoff[0] - 55f) < 0.01f, zoff?.toList().toString())
+    // Panning 20 screen px right moves the content right, so a tap at the view
+    // centre now sits 20/2 = 10 page px left of the page centre: 50 - 10 = 40.
+    val panned = LayoutHitTest.imagePoint(100f, 50f, 200f, 100f, 2f, 20f, 0f, 100, 100)
+    check("  pan is inverted too", panned != null && abs(panned[0] - 40f) < 0.01f, panned?.toList().toString())
+    check("  a reorder keeps the source page traceable",
+        MarkdownAssembly.document(Reorder.move(rpages, 1, 0), mapOf(101 to "x"), allOn, multiPage = true)
+            .contains("(source 2)"))
+    check("  a zero-size view is rejected",
+        LayoutHitTest.imagePoint(1f, 1f, 0f, 0f, 1f, 0f, 0f, 100, 100) == null)
+
+    // ---- the work queue ----
+    println("\nwork queue:")
+    val q1 = LayoutCandidate(201, "text", 0.9f, LayoutBox(0f, 0f, 10f, 10f), 0, true)
+    val q2 = LayoutCandidate(202, "text", 0.8f, LayoutBox(0f, 20f, 10f, 30f), 1, true)
+    val qp1 = LayoutPage(0, 100, 100, ByteArray(0), listOf(q1, q2))
+    val q3 = LayoutCandidate(301, "text", 0.9f, LayoutBox(0f, 0f, 10f, 10f), 0, true)
+    val qp2 = LayoutPage(1, 100, 100, ByteArray(0), listOf(q3))
+    val qpages = listOf(qp1, qp2)
+    val allQueued = setOf(201, 202, 301)
+    check("  first queued region of the first page goes first",
+        WorkQueue.nextRegion(qpages, allQueued, emptySet())?.second?.id == 201)
+    check("  already-read regions are skipped",
+        WorkQueue.nextRegion(qpages, allQueued, setOf(201))?.second?.id == 202)
+    check("  unqueued regions are skipped",
+        WorkQueue.nextRegion(qpages, setOf(301), emptySet())?.second?.id == 301)
+    check("  page order is respected",
+        WorkQueue.nextRegion(qpages, allQueued, setOf(201, 202))?.second?.id == 301)
+    check("  region order inside a page is respected after a reorder",
+        WorkQueue.nextRegion(
+            listOf(qp1.withCandidates(Reorder.move(qp1.candidates, 1, 0)), qp2),
+            allQueued, emptySet(),
+        )?.second?.id == 202)
+    check("  page reorder changes which page is read first",
+        WorkQueue.nextRegion(Reorder.move(qpages, 1, 0), allQueued, emptySet())?.second?.id == 301)
+    check("  nothing queued yields no work",
+        WorkQueue.nextRegion(qpages, emptySet(), emptySet()) == null)
+    check("  everything read yields no work",
+        WorkQueue.nextRegion(qpages, allQueued, allQueued) == null)
+    // The requirement that motivated the scan. 202 was unticked for the whole
+    // run, so it was never read; ticking it after the run finished must queue it.
+    val runFinishedHavingReadOthers = setOf(201, 301)
+    check("  a region ticked after everything finished is still picked up",
+        WorkQueue.nextRegion(qpages, allQueued, runFinishedHavingReadOthers)?.second?.id == 202)
+    // And the converse: re-ticking something already read restores its block
+    // without reading the image again, so it must NOT be handed back as work.
+    check("  re-ticking an already-read region does not re-read it",
+        WorkQueue.nextRegion(qpages, allQueued, allQueued) == null)
+    check("  a removed page contributes no work",
+        WorkQueue.nextRegion(listOf(qp2), allQueued, setOf(301)) == null)
 
     println(if (fails == 0) "\nall checks passed" else "\n$fails FAILURES")
     if (fails != 0) kotlin.system.exitProcess(1)

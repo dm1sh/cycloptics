@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalView
@@ -66,10 +67,15 @@ fun ResultScreen(
     onTab: (ResultTab) -> Unit,
     onTextChanged: (String) -> Unit,
     onToggleRegion: (Int) -> Unit,
-    onSelectLayoutPage: (Int) -> Unit,
     onBulkSelect: (Int, SelectionMode) -> Unit,
+    onMoveRegion: (Int, Int, Int) -> Unit,
+    onMovePage: (Int, Int) -> Unit,
+    onRemovePage: (Int) -> Unit,
     onConfirmExit: () -> Unit,
     onDismissExit: () -> Unit,
+    onConfirmEdit: () -> Unit,
+    onDismissEdit: () -> Unit,
+    onClearManual: () -> Unit,
 ) {
     // Long documents take minutes; do not let the screen sleep mid-run.
     val view = LocalView.current
@@ -100,6 +106,25 @@ fun ResultScreen(
                 ),
             )
         }
+    }
+
+    // Hand-edited Markdown is an override, not something a toggle may silently
+    // replace. Ask, and declining leaves the layout untouched — which undoes the
+    // tap or drag that triggered this.
+    state.pendingEdit?.let { edit ->
+        AlertDialog(
+            onDismissRequest = onDismissEdit,
+            title = { Text("Replace your edits?") },
+            text = {
+                Text(
+                    "You edited the Markdown by hand. Continuing to " + edit.describe() +
+                        " regenerates the document from the selected regions and discards those edits.\n\n" +
+                        "Cancel to keep your edits and undo this change.",
+                )
+            },
+            confirmButton = { TextButton(onClick = onConfirmEdit) { Text("Replace") } },
+            dismissButton = { TextButton(onClick = onDismissEdit) { Text("Keep my edits") } },
+        )
     }
 
     if (state.confirmExit) {
@@ -176,7 +201,7 @@ fun ResultScreen(
                 Tab(
                     selected = state.tab == ResultTab.MARKDOWN,
                     onClick = { onTab(ResultTab.MARKDOWN) },
-                    text = { Text(if (state.dirty) "Markdown *" else "Markdown") },
+                    text = { Text(if (state.manualMarkdown != null) "Markdown *" else "Markdown") },
                 )
             }
 
@@ -186,49 +211,73 @@ fun ResultScreen(
                     threshold = threshold,
                     scrollState = layoutScroll,
                     onToggle = onToggleRegion,
-                    onSelectPage = onSelectLayoutPage,
                     onBulk = onBulkSelect,
+                    onMoveRegion = onMoveRegion,
+                    onMovePage = onMovePage,
+                    onRemovePage = onRemovePage,
                 )
 
-                ResultTab.MARKDOWN -> Surface(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(markdownScroll)
-                            .padding(10.dp),
-                    ) {
-                        BasicTextField(
-                            value = editor,
-                            onValueChange = { v ->
-                                editor = v
-                                if (v.text != state.markdown) onTextChanged(v.text)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = TextStyle(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                            maxLines = Int.MAX_VALUE,
-                            decorationBox = { inner ->
-                                if (editor.text.isEmpty()) {
-                                    Text(
-                                        "Recognised markdown appears here. You can edit it freely.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                inner()
-                            },
-                        )
+                ResultTab.MARKDOWN -> Column(Modifier.fillMaxSize()) {
+                    if (state.manualMarkdown != null) {
+                      Card(
+                          Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                          colors = CardDefaults.cardColors(
+                              containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                          ),
+                      ) {
+                          Row(
+                              Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                          ) {
+                              Text(
+                                  "Your edits are kept. Layout changes ask before replacing them.",
+                                  style = MaterialTheme.typography.labelSmall,
+                                  modifier = Modifier.weight(1f),
+                              )
+                              TextButton(onClick = onClearManual) { Text("Use generated") }
+                          }
+                      }
+                    }
+                    Surface(
+                      modifier = Modifier.fillMaxSize().padding(12.dp),
+                      shape = MaterialTheme.shapes.small,
+                      color = MaterialTheme.colorScheme.surface,
+                      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  ) {
+                      Column(
+                          Modifier
+                              .fillMaxSize()
+                              .verticalScroll(markdownScroll)
+                              .padding(10.dp),
+                      ) {
+                          BasicTextField(
+                              value = editor,
+                              onValueChange = { v ->
+                                  editor = v
+                                  if (v.text != state.markdown) onTextChanged(v.text)
+                              },
+                              modifier = Modifier.fillMaxWidth(),
+                              textStyle = TextStyle(
+                                  fontFamily = FontFamily.Monospace,
+                                  fontSize = 13.sp,
+                                  lineHeight = 19.sp,
+                                  color = MaterialTheme.colorScheme.onSurface,
+                              ),
+                              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                              keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
+                              maxLines = Int.MAX_VALUE,
+                              decorationBox = { inner ->
+                                  if (editor.text.isEmpty()) {
+                                      Text(
+                                          "Recognised markdown appears here. You can edit it freely.",
+                                          style = MaterialTheme.typography.bodyMedium,
+                                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                      )
+                                  }
+                                  inner()
+                              },
+                          )
+                      }
                     }
                 }
 

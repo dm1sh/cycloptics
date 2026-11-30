@@ -20,15 +20,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-data class PageOutcome(
-    val markdown: String,
-    val regionCount: Int,
-    val elapsedMs: Long,
-    val usedFallback: Boolean,
-    /** Regions that threw, as opposed to regions that read nothing. */
-    val failedRegions: Int = 0,
-    /** First failure message, so the UI can explain an empty result. */
-    val firstFailure: String? = null,
+/** What one region produced. [block] is empty when it read nothing. */
+data class RegionResult(
+    val block: String,
+    val failed: Boolean = false,
+    val failure: String? = null,
+    val usedFallback: Boolean = false,
 )
 
 /**
@@ -209,104 +206,67 @@ class OcrEngine(
     }
 
     /**
-     * Stage 2: read the selected rectangles, reporting each block as it lands.
+     * Reads exactly one region.
      *
-     * The selection is consulted at the moment a region is reached, not captured
-     * up front, so switching a rectangle off skips work that has not happened
-     * yet. The ViewModel owns the assembled Markdown, so switching one off also
-     * removes text already read, and switching it back restores that text without
-     * reading the image again.
+     * Single-region rather than per-page so the ViewModel can drive an
+     * interruptible queue: it decides what to read next after every region, so a
+     * rectangle ticked mid-run joins the queue instead of waiting for a second
+     * pass, and one ticked after the run finished is still read. Nothing here
+     * captures a selection, so nothing can go stale.
      */
-    suspend fun recognizeRegions(
+    suspend fun recognizeOne(
         page: Bitmap,
-        layoutPage: LayoutPage,
-        selection: RegionSelection,
+        pageIndex: Int,
+        candidate: LayoutCandidate,
         images: DocumentImages,
-        onStatus: (String) -> Unit,
-        onRegionProgress: (done: Int, total: Int) -> Unit,
-        onRegionResult: (regionId: Int, block: String) -> Unit,
-    ): PageOutcome {
-        val started = System.currentTimeMillis()
-        raiseWorkerPriority("recognizePage")
+        figureIndex: Int,
+    ): RegionResult {
+        currentCoroutineContext().ensureActive()
+        raiseWorkerPriority("recognizeOne")
         val session = vlm ?: throw OcrException("Recognizer is not loaded.")
-        val candidates = layoutPage.candidates
-        val pageIndex = layoutPage.pageIndex
+        val c = candidate
 
-        var figureIndex = 0
-        var failures = 0
-        var firstFailure: String? = null
-        val finished = HashSet<Int>()
-
-        // Two passes: the first walks the queue in reading order, the second
-        // picks up anything switched on after the first pass had gone by.
-        // Bounded at two so toggling cannot spin forever.
-        for (pass in 0..1) {
-            for (c in candidates) {
-                currentCoroutineContext().ensureActive()
-                if (c.id in finished) continue
-                if (!selection.isEnabled(c.id)) continue
-
-                val total = candidates.count { selection.isEnabled(it.id) }
-                onRegionProgress(finished.size, total)
-                onStatus("Reading ${c.label.replace('_', ' ')} (${finished.size + 1}/$total)")
-
-                val block = if (c.label in LayoutRules.IMAGE_LABELS) {
-                    val crop = prepareCrop(page, c.box.toRectF())
-                    val key = DocumentImages.keyFor(pageIndex, figureIndex++)
-                    images.put(key, crop)
-                    if (crop !== page) crop.recycle()
-                    "![Figure]($key)"
-                } else {
-                    val whole = c.label == LayoutRules.WHOLE_PAGE
-                    val crop = if (whole) prepareFallback(page) else prepareCrop(page, c.box.toRectF())
-                    val task = if (whole) VlmBridge.Task.OCR else taskFor(c.label)
-                    val budget = if (whole) {
-                        settings.maxNewTokens
-                    } else {
-                        RegionBudget.maxTokens(c.label, settings.maxNewTokens)
-                    }
-                    val tRegion = System.currentTimeMillis()
-                    DiagLog.i(
-                        TAG,
-                        "region ${c.id} ${c.label} score=${"%.2f".format(c.score)} " +
-                            "box=${c.box.width.toInt()}x${c.box.height.toInt()} " +
-                            "crop=${crop.width}x${crop.height} task=$task budget=$budget",
-                    )
-                    val raw = try {
-                        session.recognize(crop, task, budget)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failures++
-                        if (firstFailure == null) firstFailure = e.message ?: e.javaClass.simpleName
-                        DiagLog.w(TAG, "region ${c.label} failed: ${e.message}")
-                        ""
-                    } finally {
-                        if (crop !== page) crop.recycle()
-                    }
-                    DiagLog.i(
-                        TAG,
-                        "region ${c.id} done in ${System.currentTimeMillis() - tRegion}ms, " +
-                            "${raw.length} chars",
-                    )
-                    if (whole) normalizeMath(raw).trim() else render(c.label, raw)
-                }
-                finished += c.id
-                onRegionResult(c.id, block)
-            }
+        if (c.label in LayoutRules.IMAGE_LABELS) {
+            val crop = prepareCrop(page, c.box.toRectF())
+            val key = DocumentImages.keyFor(pageIndex, figureIndex)
+            images.put(key, crop)
+            if (crop !== page) crop.recycle()
+            return RegionResult("![Figure]($key)")
         }
-        onRegionProgress(finished.size, finished.size)
 
-        return PageOutcome(
-            // Assembled by the ViewModel from the reported blocks, so that a
-            // toggle can rebuild it without another engine call.
-            markdown = "",
-            regionCount = finished.size,
-            elapsedMs = System.currentTimeMillis() - started,
-            usedFallback = candidates.any { it.label == LayoutRules.WHOLE_PAGE },
-            failedRegions = failures,
-            firstFailure = firstFailure,
+        val whole = c.label == LayoutRules.WHOLE_PAGE
+        val crop = if (whole) prepareFallback(page) else prepareCrop(page, c.box.toRectF())
+        val task = if (whole) VlmBridge.Task.OCR else taskFor(c.label)
+        val budget = if (whole) settings.maxNewTokens
+        else RegionBudget.maxTokens(c.label, settings.maxNewTokens)
+        val tRegion = System.currentTimeMillis()
+        DiagLog.i(
+            TAG,
+            "region ${c.id} ${c.label} score=${"%.2f".format(c.score)} " +
+                "box=${c.box.width.toInt()}x${c.box.height.toInt()} " +
+                "crop=${crop.width}x${crop.height} task=$task budget=$budget",
         )
+        val raw = try {
+            session.recognize(crop, task, budget)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DiagLog.w(TAG, "region ${c.label} failed: ${e.message}")
+            return RegionResult(
+                block = "",
+                failed = true,
+                failure = e.message ?: e.javaClass.simpleName,
+                usedFallback = whole,
+            )
+        } finally {
+            if (crop !== page) crop.recycle()
+        }
+        DiagLog.i(
+            TAG,
+            "region ${c.id} done in ${System.currentTimeMillis() - tRegion}ms, ${raw.length} chars",
+        )
+        val block = if (whole) normalizeMath(raw).trim() else render(c.label, raw)
+        return RegionResult(block, usedFallback = whole)
     }
 
     private fun regionId(pageIndex: Int, index: Int): Int = pageIndex * 10_000 + index

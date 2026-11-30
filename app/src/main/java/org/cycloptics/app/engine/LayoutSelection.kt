@@ -47,7 +47,136 @@ class LayoutPage(
     val height: Int,
     val previewJpeg: ByteArray,
     val candidates: List<LayoutCandidate>,
-)
+) {
+    /**
+     * Same page, new reading order. [pageIndex] and every candidate's [id] are
+     * deliberately untouched: ids were assigned from the source page and the
+     * detection index, so they survive reordering and the ViewModel's block map
+     * stays valid. Re-deriving ids from list position would silently swap the
+     * text of two regions.
+     */
+    fun withCandidates(reordered: List<LayoutCandidate>): LayoutPage =
+        LayoutPage(pageIndex, width, height, previewJpeg, reordered)
+}
+
+/** Pure list moves, shared by the region rows and the page cards. */
+object Reorder {
+    fun <T> move(list: List<T>, from: Int, to: Int): List<T> {
+        if (from !in list.indices || to !in list.indices || from == to) return list
+        val out = list.toMutableList()
+        out.add(to, out.removeAt(from))
+        return out
+    }
+
+    /** One step in [direction], clamped at the ends. Returns the same list if it cannot move. */
+    fun <T> step(list: List<T>, index: Int, direction: Int): List<T> =
+        move(list, index, (index + direction).coerceIn(0, (list.size - 1).coerceAtLeast(0)))
+
+    fun indexOfId(page: LayoutPage, regionId: Int): Int =
+        page.candidates.indexOfFirst { it.id == regionId }
+}
+
+/**
+ * Which region to read next.
+ *
+ * A scan rather than a fixed list, and that is the whole point: it is re-evaluated
+ * after every region, so a rectangle ticked mid-run — or long after the run
+ * finished — is picked up, and a reorder takes effect immediately. Nothing is
+ * captured up front, so nothing can go stale.
+ *
+ * Document order wins: pages in their current order, then regions in theirs.
+ */
+object WorkQueue {
+    fun nextRegion(
+        pages: List<LayoutPage>,
+        queued: Set<Int>,
+        read: Set<Int>,
+    ): Pair<LayoutPage, LayoutCandidate>? {
+        for (p in pages) {
+            for (c in p.candidates) {
+                if (c.id in queued && c.id !in read) return p to c
+            }
+        }
+        return null
+    }
+}
+
+/**
+ * Turns a tap on the zoomed preview into a region id.
+ *
+ * Kept free of Android types so the coordinate maths can be tested on the host:
+ * getting it wrong means tapping one rectangle toggles another, which is worse
+ * than not being able to tap at all.
+ */
+object LayoutHitTest {
+
+    /**
+     * Inverts the preview transform and the letterbox fit, giving a point in
+     * source-image pixels, or null when the tap landed outside the image.
+     *
+     * The graphicsLayer pivots about the centre of the view, so a point maps as
+     * `screen = centre + (local - centre) * scale + translation`. This is the
+     * inverse of that, then of the ContentScale.Fit letterbox.
+     */
+    fun imagePoint(
+        tapX: Float,
+        tapY: Float,
+        viewW: Float,
+        viewH: Float,
+        scale: Float,
+        translationX: Float,
+        translationY: Float,
+        pageW: Int,
+        pageH: Int,
+    ): FloatArray? {
+        if (viewW <= 0f || viewH <= 0f || pageW <= 0 || pageH <= 0 || scale <= 0f) return null
+        val cx = viewW / 2f
+        val cy = viewH / 2f
+        val localX = cx + (tapX - cx - translationX) / scale
+        val localY = cy + (tapY - cy - translationY) / scale
+        val fit = minOf(viewW / pageW, viewH / pageH)
+        if (fit <= 0f) return null
+        val dx = (viewW - pageW * fit) / 2f
+        val dy = (viewH - pageH * fit) / 2f
+        val ix = (localX - dx) / fit
+        val iy = (localY - dy) / fit
+        if (ix < 0f || iy < 0f || ix > pageW || iy > pageH) return null
+        return floatArrayOf(ix, iy)
+    }
+
+    /**
+     * The region a tap belongs to, or null.
+     *
+     * Two rules matter. The caption strip at the top of a box is **not** a click
+     * target — it is a label, and tapping it to toggle was a mis-hit. And when
+     * boxes overlap, the smallest one wins, so a small rectangle sitting inside a
+     * large one stays reachable.
+     *
+     * [captionBand] is the caption height in source-image pixels. It is capped at
+     * half the box height so a short box does not become entirely unclickable.
+     */
+    fun hit(
+        candidates: List<LayoutCandidate>,
+        x: Float,
+        y: Float,
+        captionBand: Float,
+    ): Int? {
+        var best: LayoutCandidate? = null
+        var bestArea = Float.MAX_VALUE
+        for (c in candidates) {
+            val b = c.box
+            if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue
+            val band = minOf(captionBand, b.height * 0.5f)
+            if (band > 0f && y < b.top + band) continue
+            val area = b.width * b.height
+            if (area < bestArea) {
+                bestArea = area
+                best = c
+            }
+        }
+        return best?.id
+    }
+}
 
 /** What the engine asks before spending time on a region. */
 fun interface RegionSelection {
@@ -122,10 +251,18 @@ object MarkdownAssembly {
          */
         multiPage: Boolean = pages.size > 1,
     ): String {
-        val multi = multiPage
-        return pages.map { p ->
+        // Numbered by position in the assembled document, not by source page:
+        // after the user reorders pages, "page 1" has to mean the first page of
+        // the output. The source index is kept only when it differs, so a
+        // reordered document is still traceable back to the file it came from.
+        return pages.mapIndexed { i, p ->
             val body = page(p, blocks, enabled)
-            if (multi) "<!-- page ${p.pageIndex + 1} -->\n\n$body" else body
+            if (!multiPage) {
+                body
+            } else {
+                val src = if (p.pageIndex != i) " (source ${p.pageIndex + 1})" else ""
+                "<!-- page ${i + 1}$src -->\n\n$body"
+            }
         }.filter { it.isNotBlank() }.joinToString("\n\n---\n\n")
     }
 }

@@ -158,10 +158,15 @@ fun CyclopticsApp(vm: MainViewModel) {
                             onTab = vm::setTab,
                             onTextChanged = vm::updateMarkdown,
                             onToggleRegion = vm::toggleRegion,
-                            onSelectLayoutPage = vm::setLayoutPage,
                             onBulkSelect = vm::setRegionsOnPage,
+                            onMoveRegion = vm::moveRegion,
+                            onMovePage = vm::movePage,
+                            onRemovePage = vm::removePage,
                             onConfirmExit = vm::confirmExit,
                             onDismissExit = vm::dismissExit,
+                            onConfirmEdit = vm::confirmPendingEdit,
+                            onDismissEdit = vm::dismissPendingEdit,
+                            onClearManual = vm::clearManualMarkdown,
                         )
 
                         Screen.SETTINGS -> SettingsScreen(
