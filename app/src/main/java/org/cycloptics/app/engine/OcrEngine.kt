@@ -230,11 +230,12 @@ class OcrEngine(
             val crop = prepareCrop(page, region.box)
             val task = taskFor(region.label)
             val tRegion = System.currentTimeMillis()
+            val budget = RegionBudget.maxTokens(region.label, settings.maxNewTokens)
             DiagLog.i(TAG, "region ${i + 1}/${usable.size} ${region.label} " +
                 "box=${region.box.width().toInt()}x${region.box.height().toInt()} " +
-                "crop=${crop.width}x${crop.height} task=$task")
+                "crop=${crop.width}x${crop.height} task=$task budget=$budget")
             val raw = try {
-                session.recognize(crop, task, settings.maxNewTokens)
+                session.recognize(crop, task, budget)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

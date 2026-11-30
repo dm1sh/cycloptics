@@ -1,5 +1,6 @@
 import org.cycloptics.app.engine.LiteRtLmHeader
 import org.cycloptics.app.engine.LiteRtLmPolicy
+import org.cycloptics.app.engine.RegionBudget
 import java.io.ByteArrayInputStream
 import java.io.File
 
@@ -89,6 +90,28 @@ fun main(args: Array<String>) {
     } catch (e: LiteRtLmHeader.NotLiteRtLm) {
         check("rejects a header larger than the file", true, e.message ?: "")
     }
+
+    // Per-region decode budgets. The vision encoder is a fixed 560x560 -> 1600
+    // token graph, so prefill is a fixed tax per crop and runaway decode is what
+    // has to be bounded: a paragraph_title generated 396-454 chars on device and
+    // was still going when the 60 s deadline hit.
+    println("\nregion budgets:")
+    check("  title is capped well below the page budget",
+        RegionBudget.maxTokens("paragraph_title", 1536) < 1536)
+    check("  doc_title is capped too",
+        RegionBudget.maxTokens("doc_title", 1536) < 1536)
+    check("  body text keeps the full budget",
+        RegionBudget.maxTokens("text", 1536) == 1536)
+    check("  table keeps the full budget",
+        RegionBudget.maxTokens("table", 1536) == 1536)
+    check("  a small ceiling is never exceeded",
+        RegionBudget.maxTokens("text", 32) == 32)
+    check("  a tiny ceiling still leaves a usable floor",
+        RegionBudget.maxTokens("paragraph_title", 1) >= 16)
+    check("  every label stays within its ceiling",
+        listOf("doc_title", "paragraph_title", "seal", "header", "footer", "number",
+               "content", "inline_formula", "display_formula", "chart", "table", "text")
+            .all { RegionBudget.maxTokens(it, 1536) in 16..1536 })
 
     println(if (fails == 0) "\nall checks passed" else "\n$fails FAILURES")
     if (fails != 0) kotlin.system.exitProcess(1)

@@ -42,6 +42,7 @@ truncate -s 1040351232 full-int8.litertlm
 
 kotlinc app/src/main/java/org/cycloptics/app/engine/LiteRtLmHeader.kt \
         app/src/main/java/org/cycloptics/app/engine/LiteRtLmPolicy.kt \
+        app/src/main/java/org/cycloptics/app/engine/RegionBudget.kt \
         tests/litertlm_header_check.kt -include-runtime -d check.jar
 java -jar check.jar full-fp16.litertlm full-int8.litertlm
 ```

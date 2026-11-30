@@ -1,0 +1,12 @@
+Bound how long a single region can spend generating text.
+
+The bundle's vision encoder was read directly: its input is a fixed 560x560 and
+its output is a fixed 1600 tokens. Every crop pays the same prefill, whether it
+is a whole page or a small title, so shrinking crops cannot make a region
+proportionally faster. What can be bounded is decoding.
+
+Titles now get 96 output tokens instead of the full 1536, furniture and seals 64,
+formulas 256/512 and charts 768. Body text and tables keep the full budget. The
+caps are generous next to what those regions should contain; they exist to stop
+a confused title from spending the whole 60 s limit on text nobody wanted, which
+is what the device log showed happening.

@@ -762,3 +762,48 @@ use.
   the first thing to examine.
 * A `SEGV_MTESERR` crash at 20:08:35 with `OcrEngine.close` on the stack — a real
   memory bug in teardown, separate from any of the above.
+
+## 15. The vision graph's real shape, read out of the bundle
+
+Everything above about the LiteRT-LM vision input was inference. It is now
+measured. The `.litertlm` section table gives byte offsets, and the section
+payload is a plain TFLite flatbuffer (`TFL3` at offset 4), so the input and output
+tensors can be read directly. Fetched by HTTP range — only the 14 MB encoder
+section, not the 1 GB bundle:
+
+```
+tf_lite_vision_encoder  INPUT   [1, 560, 560, 3]   serving_default_args_0
+tf_lite_vision_encoder  OUTPUT  [1, 1600, 1152]    serving_default_output_0_output
+```
+
+Two consequences, and the second is the important one.
+
+**The 560x560 input is static**, which confirms the letterbox change in §14: a
+994x48 crop really is stretched from 20:1 to 1:1 unless we pad it first.
+
+**The output is a fixed 1600 tokens.** Not "up to", not proportional to the crop —
+1600, always. A 268x48 title and a full page pay exactly the same prefill. So:
+
+* Per-region cost has a large fixed floor that no amount of crop shrinking
+  removes. Making crops smaller does not make a region proportionally cheaper.
+* The lever that remains is **decode**, and that is where the device log shows
+  the waste: a `paragraph_title` emitted 396 chars (int8) and 454 (fp16) and was
+  still generating at the 60 s deadline. A title is one line.
+
+`RegionBudget` now caps output per label — 96 tokens for titles, 64 for
+furniture/seals, 256/512 for formulas, 768 for charts, and the full budget for
+body text and tables, which genuinely need it. Caps are generous relative to what
+the region should hold, so they bound runaway generation rather than truncate
+real output. Seven assertions cover this in `tests/litertlm_header_check.kt`.
+
+This also explains why the earlier "shrink the crops" instinct was only half
+right: it fixes legibility (and therefore accuracy), but it cannot fix latency,
+because prefill is fixed at 1600 tokens regardless.
+
+### Method note
+
+The local `full-*.litertlm` fixtures are **sparse** — 256 KB of real header
+followed by a hole (`du` 256K vs `--apparent-size` 993M). Reading a section out of
+them returns all zeros, which first looked like a flatbuffer parsing bug. The
+offsets were fine; the bytes were never there. Verify against a range fetch of
+the real file before believing a parse failure.
