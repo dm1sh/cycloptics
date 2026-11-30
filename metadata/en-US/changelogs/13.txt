@@ -1,0 +1,13 @@
+Tables now render as tables.
+
+The first fully successful on-device run showed all seven regions completing with
+text in about a minute, with no cancellations. It also showed tables coming out as
+raw <fcel> and <nl> tokens: PaddleOCR-VL emits OTSL, not HTML, and the renderer only
+understood HTML.
+
+OTSL is now parsed into a proper Markdown table, including merged cells, header
+cells, and line breaks inside a cell. A '|' recognised inside a cell is escaped
+instead of splitting the column. HTML tables still work as before.
+
+The regression test uses the exact output from the device that exposed this, so
+the case cannot silently come back.

@@ -14,6 +14,7 @@ import org.cycloptics.app.data.ModelSet
 import org.cycloptics.app.data.ModelSlot
 import org.cycloptics.app.markdown.DocumentImages
 import org.cycloptics.app.markdown.HtmlTable
+import org.cycloptics.app.markdown.OtslTable
 import java.io.Closeable
 import kotlin.math.max
 import kotlin.math.min
@@ -280,7 +281,12 @@ class OcrEngine(
             "paragraph_title" -> "## ${stripMarkdownHeading(text)}"
             "display_formula" -> "$$\n${unwrapMath(text)}\n$$"
             "inline_formula" -> "$${unwrapMath(text)}$"
-            "table" -> HtmlTable.toMarkdown(text) ?: normalizeMath(text)
+            // PaddleOCR-VL emits OTSL, not HTML. Try OTSL first, keep the HTML
+            // path for models/exports that do produce <table>, and only fall
+            // back to raw text if neither parses.
+            "table" -> OtslTable.toMarkdown(text)
+                ?: HtmlTable.toMarkdown(text)
+                ?: normalizeMath(text)
             "seal" -> "**${text.replace("\n", " ")}**"
             else -> normalizeMath(text)
         }

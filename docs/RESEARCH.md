@@ -807,3 +807,64 @@ followed by a hole (`du` 256K vs `--apparent-size` 993M). Reading a section out 
 them returns all zeros, which first looked like a flatbuffer parsing bug. The
 offsets were fine; the bytes were never there. Verify against a range fetch of
 the real file before believing a parse failure.
+
+## 16. Confirmed working on device — and the table defect it exposed
+
+Run `0d9dc4b12ab4`, **v1.1.1 / code 12 (`1214f69`)**, fp16 bundle on GPU, same page
+as every previous capture. **All 7 regions completed with text. No cancellation,
+no deadline, no tombstone.** This is the first capture that meets the acceptance
+criterion.
+
+| # | label | crop | budget | ms | chars |
+|---|---|---|---|---|---|
+| 1 | paragraph_title | 268x48 | 96 | 8634 | 12 |
+| 2 | paragraph_title | 994x48 | 96 | **6395** | **54** |
+| 3 | text | 263x49 | 1536 | 6228 | 65 |
+| 4 | table | 616x117 | 1536 | 9109 | 305 |
+| 5 | figure_title | 712x49 | 1536 | 6704 | 114 |
+| 6 | table | 866x197 | 1536 | 10400 | 467 |
+| 7 | text | 870x119 | 1536 | 12926 | 706 |
+
+Regions total **60.4 s**; layout 2.2 s; engine init 8.2 s.
+
+Against `667b112` on the identical page: region 1 took 27.5 s and region 2 burned
+the full 60 s producing 434 runaway characters that were then discarded — 87.7 s
+for **zero** output. Now the whole page yields 1723 characters in 60.4 s.
+
+Region 2 is the cleanest evidence that both §14 fixes did their job: **60162 ms ->
+6395 ms (9.4x)** and **434 runaway chars -> 54 correct ones**. The text is
+"A 2.78-trillion-parameter model. One CPU. 8 GB of RAM." — the actual subtitle.
+Letterboxing removed the 20:1 distortion that made the model invent text, and the
+96-token cap stopped it rambling. Note the cap alone would only have truncated the
+rambling; the letterbox is what made the output *correct*.
+
+### What the earlier capture also showed
+
+In `fbb6f071404a` (code 10), region 1's 27.5 s was almost entirely **lazy graph
+construction**, not inference: `compiled_model` for the 1774-node vision encoder,
+then the vision adapter, then two rounds of `kv_cache_*` buffer setup, all inside
+the first `sendMessageAsync`. `Engine.initialize()` returning does not mean the
+vision path is warm. Region 2 showed none of that, so the graphs are cached in the
+Engine and a fresh Conversation per region is *not* the per-region tax I suspected
+in §14. That hypothesis is withdrawn.
+
+### The remaining defect: tables were emitted as raw OTSL
+
+The output contained `<fcel>`, `<ecel>`, `<lcel>`, `<nl>` verbatim. `HtmlTable`
+only parses `<table>`, so PaddleOCR-VL's **OTSL** stream fell straight through.
+
+OTSL (Lysak et al., arXiv:2305.03393, as used by Docling/SmolDocling) is a flat
+token grid: `fcel` content cell, `ecel` empty, `lcel` left-looking (colspan),
+`ucel` up-looking (rowspan), `xcel` 2-D span, `nl` end of row, plus `ched`/`rhed`/
+`srow` header variants. `markdown/OtslTable.kt` now parses it, flattening spans the
+same way `HtmlTable` does, and handles open / self-closing / closed serialisation
+and an optional `<otsl>` wrapper. Cells contain a literal `\n` for line breaks and
+sometimes a literal `|`; both are handled (the pipe escaped, not treated as a
+column).
+
+`tests/otsl_table_check.kt` uses the **verbatim device output** as its fixture, not
+a synthetic table: 27 assertions, all passing, wired into CI. The 4x5 "machine /
+RAM / time per token" table now renders correctly. The badge table stays ragged
+because the model itself mis-segmented it (9 cells in row 1, 10 in row 2) — a model
+accuracy limit, not a conversion bug; the converter preserves every character and
+pads to a uniform width.

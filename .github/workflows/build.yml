@@ -60,6 +60,19 @@ jobs:
           c++ -std=c++17 -O2 -o /tmp/free_under_lock_test tests/free_under_lock_test.cpp
           /tmp/free_under_lock_test
 
+      # Guards the table renderer against the OTSL tokens PaddleOCR-VL actually
+      # emits. The fixtures are the verbatim device output that exposed the bug.
+      - name: Run table renderer tests
+        run: |
+          curl -sSL -o /tmp/kotlinc.zip \
+            https://github.com/JetBrains/kotlin/releases/download/v2.4.0/kotlin-compiler-2.4.0.zip
+          unzip -q /tmp/kotlinc.zip -d /tmp/kt
+          /tmp/kt/kotlinc/bin/kotlinc \
+            app/src/main/java/org/cycloptics/app/markdown/HtmlTable.kt \
+            app/src/main/java/org/cycloptics/app/markdown/OtslTable.kt \
+            tests/otsl_table_check.kt -include-runtime -d /tmp/otsl.jar
+          java -jar /tmp/otsl.jar
+
   # ------------------------------------------------------------------ #
   # Decide what to build. The two variants are mutually exclusive:
   #   branch push / PR -> debug only

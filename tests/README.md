@@ -79,3 +79,18 @@ This caught nothing on the last run, which is the point: the signatures
 (`Backend.CPU(threadCount=...)`, `EngineConfig(visionBackend=...)`,
 `sendMessageAsync(Contents, MessageCallback)`, `Contents.of(vararg Content)`) were
 read out of the AAR with `javap` rather than guessed.
+
+## Table renderer (OTSL)
+
+`otsl_table_check.kt` checks the OTSL -> Markdown conversion against the verbatim
+device output that exposed the bug, plus span and serialisation variants. No
+fixtures to download and no Android classes involved:
+
+```
+kotlinc app/src/main/java/org/cycloptics/app/markdown/HtmlTable.kt \
+        app/src/main/java/org/cycloptics/app/markdown/OtslTable.kt \
+        tests/otsl_table_check.kt -include-runtime -d otsl.jar
+java -jar otsl.jar
+```
+
+Both this and the two C++ logic tests run in the compliance job on every push.
