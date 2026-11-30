@@ -164,6 +164,7 @@ fun CyclopticsApp(vm: MainViewModel) {
                             cachedBytes = cachedBytes,
                             onClearCached = vm::clearPreparedModels,
                             onSaveLog = { saveLog.launch("cycloptics-log.txt") },
+                            onSelfTest = vm::runSelfTest,
                             onBack = { vm.navigate(Screen.HOME) },
                         )
 

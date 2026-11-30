@@ -18,7 +18,19 @@ import re
 import sys
 from pathlib import Path
 
-WANTED = ("ggml-cpu.c", "ggml-quants.c", "ggml.c", "vlm_jni.cpp", "llama-model.cpp")
+# The ARM kernels live in ggml-cpu/arch/arm/, and -march is attached to the
+# ggml-cpu target. ggml-quants.c and ggml.c belong to the base ggml target and
+# legitimately have no -march, so printing only those two is misleading.
+WANTED = (
+    "ggml-cpu/arch/arm/quants.c",
+    "ggml-cpu/arch/arm/repack.cpp",
+    "ggml-cpu/quants.c",
+    "ggml-cpu/repack.cpp",
+    "ggml-cpu/llamafile/sgemm.cpp",
+    "ggml-cpu/ops.cpp",
+    "ggml-cpu.c",
+    "vlm_jni.cpp",
+)
 FLAG = re.compile(r"^(-O\S*|-g\d*|-DNDEBUG|-fno-omit-frame-pointer|-march=\S*)$")
 
 

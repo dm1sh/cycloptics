@@ -17,6 +17,7 @@ object VlmBridge {
 
     external fun nativeInitLogging()
     external fun nativeSetLogFile(path: String): Boolean
+    external fun nativeSelfTest(threads: Int): String
     external fun nativeVersion(): String
     external fun nativeLastError(): String
     external fun nativeCreate(

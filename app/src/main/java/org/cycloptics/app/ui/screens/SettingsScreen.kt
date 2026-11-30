@@ -44,6 +44,7 @@ fun SettingsScreen(
     cachedBytes: Long,
     onClearCached: () -> Unit,
     onSaveLog: () -> Unit,
+    onSelfTest: () -> Unit,
     onBack: () -> Unit,
 ) {
     Scaffold(
@@ -127,6 +128,16 @@ fun SettingsScreen(
             )
             OutlinedButton(onClick = onSaveLog, modifier = Modifier.fillMaxWidth()) {
                 Text("Save diagnostic log")
+            }
+            Text(
+                "The throughput self-test multiplies the same matrix shape the vision " +
+                    "encoder uses, with no model loaded, and reports GFLOP/s for fp16 and " +
+                    "fp32 at one and several threads. It takes about twenty seconds and " +
+                    "tells us whether the device or the pipeline is the problem.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(onClick = onSelfTest, modifier = Modifier.fillMaxWidth()) {
+                Text("Run throughput self-test")
             }
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))

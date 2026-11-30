@@ -311,6 +311,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return if (settings.value.embedFigures) state.images.embed(state.markdown) else state.markdown
     }
 
+    /**
+     * Measures raw ggml multiply throughput, with no model and no image. This is
+     * how we tell "the pipeline is slow" apart from "ggml is slow on this device",
+     * which the encoder timings alone cannot distinguish.
+     */
+    fun runSelfTest() {
+        if (_ui.value.running) return
+        viewModelScope.launch(Dispatchers.Default) {
+            _ui.value = _ui.value.copy(status = "Measuring CPU throughput…")
+            try {
+                val report = VlmBridge.nativeSelfTest(settings.value.threads)
+                DiagLog.i("SelfTest", "\n" + report)
+                _ui.value = _ui.value.copy(
+                    status = "Self-test done",
+                    notice = "Throughput measured. Save the diagnostic log from Settings to share it.",
+                )
+            } catch (t: Throwable) {
+                DiagLog.e("SelfTest", "self-test failed", t)
+                _ui.value = _ui.value.copy(status = "Self-test failed", error = t.message ?: t.javaClass.simpleName)
+            }
+        }
+    }
+
     /** Writes the diagnostic log where the user chose. See DiagLog for why. */
     fun saveLogTo(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {

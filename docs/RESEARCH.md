@@ -626,3 +626,69 @@ No device run of this path exists. The published benchmarks in §10 were taken b
 the model authors on other hardware, and our own llama.cpp baseline in that
 section was `-O0` and must be re-taken. Until a log shows a region completing with
 text on this engine, treat it as unverified.
+
+## 13. `-O2` did not fix it — §11 was a real bug, not the cause
+
+The v1.0.6 build (`3909833`, versionCode 7) was verified optimised at both the
+command line and the binary level, and the device still spent about a minute per
+region and returned nothing. So the `-O0` finding, while genuinely a bug worth
+fixing, **does not explain the slowdown**. The claim in §11 that it does is
+withdrawn.
+
+Two things went wrong with that diagnosis and are worth recording:
+
+* The optimisation was real but its effect was assumed, not measured. A 12× rise
+  in `fmla` count proves the code changed, not that the encoder got faster.
+* The CI flag report printed `ggml-quants.c` and `ggml.c`, which belong to the
+  base `ggml` target and legitimately carry no `-march`, alongside `ggml-cpu.c`
+  which does. That looked like the ARM flag was missing from the kernels. It is
+  not: ggml attaches `ARCH_FLAGS` to the whole `ggml-cpu` target
+  (`target_compile_options(${GGML_CPU_NAME} PRIVATE ${ARCH_FLAGS})`), which
+  includes `arch/arm/quants.c`. The report now prints the ARM kernel files
+  explicitly so this cannot mislead again.
+
+### What the numbers actually require
+
+For the encoder shape (1152×1152 projection, 696 patches, 27 layers) the whole
+vision tower is roughly 573 GFLOP. At the measured ~1 GFLOP/s that is ~9.5
+minutes, which matches the original ">10 min whole page" report; 62 s only gets
+through about 3.5 of 27 layers.
+
+~1 GFLOP/s across four Cortex-A720/X4 cores is ~0.1 FLOP/cycle/core. Scalar fp32
+would be ~5 GFLOP/s per core; fp16 NEON nearer 80. Being 300× below the vector
+path *and* 20× below scalar is not an optimisation-level problem. It is the
+signature of an inner loop doing something per element that it should not —
+a table lookup, a conversion, or a memory stall.
+
+### The experiment that separates the possibilities
+
+`nativeSelfTest` multiplies that exact shape with no model, no image and no
+tokenizer, and reports GFLOP/s for:
+
+| case | what it distinguishes |
+|---|---|
+| fp16, 1 thread | baseline single-core throughput |
+| fp16, N threads | whether parallelism helps at all |
+| fp16, `use_ref` | whether the "optimised" path is already the reference path |
+| fp32, 1 thread | whether fp16 specifically is the problem |
+| fp32, N threads | fp32 scaling |
+
+It also logs per-core `scaling_cur_freq` before and after, and
+`PR_GET_TAGGED_ADDR_CTRL`. MTE is enabled for debuggable apps on capable devices
+— the three `SEGV_MTESERR` tombstones in log `0e9a41efc97b` prove it is active
+here — and synchronous tag checking is a debugging aid that can dominate a
+memory-bound kernel. That has not been ruled out by measurement.
+
+Reachable from Settings › Run throughput self-test, ~20 s, results in the log.
+Until it runs, the cause is unknown and no further speed claim should be made.
+
+### Also fixed this round
+
+The device capture for `3909833` contained **zero** app lines: 161 `liblog:
+dropped=` notices, 521 records lost. Optimised code logs faster than logd accepts,
+so logcat cannot be the diagnostic channel. `DiagLog` writes a file the app owns,
+the JNI layer appends to the same path, and Settings can export it.
+
+And an empty result is no longer silent: a region that threw was logged and turned
+into `""`, so a page where every region failed produced an empty document with no
+error. The run now reports how many regions failed and the first reason.

@@ -30,6 +30,12 @@
 #include <ctime>
 #include <mutex>
 
+#include "ggml.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
+#include <sys/prctl.h>
+#include <vector>
+
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -253,6 +259,148 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeInitLogging(JNIEnv *, jclass) {
     // cause. mtmd_helper_log_set() sets both loggers.
     mtmd_helper_log_set(cycloptics_diag::llama_sink, nullptr);
     llama_backend_init();
+}
+
+// ---------------------------------------------------------------------------
+// Throughput self-test.
+//
+// The encoder measures ~1 GFLOP/s on a Pixel 9 across four big cores, which is
+// roughly 300x below what fp16 NEON should do and still slower than scalar code.
+// Optimising the build from -O0 to -O2 did not change it, so the next question is
+// not "is the pipeline slow" but "is ggml itself slow, and on which path".
+//
+// This multiplies the exact encoder shape in isolation, with no model, no image
+// and no tokenizer, and reports GFLOP/s per configuration:
+//   * fp16 weights vs fp32 weights  -> is the fp16 kernel the problem?
+//   * 1 thread vs N threads         -> does parallelism actually help?
+//   * normal vs use_ref             -> is the "optimised" path already the
+//                                      reference path in disguise?
+// It also reports the CPU frequency and the MTE mode, since either can dominate.
+// ---------------------------------------------------------------------------
+namespace {
+
+double read_freq_mhz(int cpu) {
+    char path[128];
+    snprintf(path, sizeof(path),
+             "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
+    FILE * f = fopen(path, "r");
+    if (!f) return -1.0;
+    long khz = 0;
+    if (fscanf(f, "%ld", &khz) != 1) khz = 0;
+    fclose(f);
+    return khz / 1000.0;
+}
+
+struct BenchResult {
+    double gflops;
+    double ms;
+};
+
+BenchResult bench_mul_mat(ggml_backend_t backend, ggml_type wtype,
+                          int m, int n, int k, int n_threads, bool use_ref) {
+    struct ggml_init_params params{};
+    // no_alloc: the backend buffer owns the data, so nothing is double-allocated.
+    params.mem_size = ggml_tensor_overhead() * 8 + ggml_graph_overhead();
+    params.no_alloc = true;
+    struct ggml_context * ctx = ggml_init(params);
+    if (!ctx) return {0.0, 0.0};
+
+    struct ggml_tensor * a = ggml_new_tensor_2d(ctx, wtype, k, m);
+    struct ggml_tensor * b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+    struct ggml_tensor * c = ggml_mul_mat(ctx, a, b);
+    ggml_set_name(a, "weights");
+    ggml_set_name(b, "acts");
+
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (!buf) { ggml_free(ctx); return {0.0, 0.0}; }
+
+    // Deterministic, non-zero, and well inside normal range: denormals would be a
+    // confound, so nothing here is near zero.
+    std::vector<float> host((size_t) k * m);
+    for (size_t i = 0; i < host.size(); i++) host[i] = 0.25f + (float) (i % 97) / 128.0f;
+    if (wtype == GGML_TYPE_F16) {
+        std::vector<ggml_fp16_t> half(host.size());
+        ggml_fp32_to_fp16_row(host.data(), half.data(), (int64_t) host.size());
+        ggml_backend_tensor_set(a, half.data(), 0, half.size() * sizeof(ggml_fp16_t));
+    } else if (wtype == GGML_TYPE_F32) {
+        ggml_backend_tensor_set(a, host.data(), 0, host.size() * sizeof(float));
+    }
+    std::vector<float> acts((size_t) k * n);
+    for (size_t i = 0; i < acts.size(); i++) acts[i] = 0.5f + (float) (i % 53) / 64.0f;
+    ggml_backend_tensor_set(b, acts.data(), 0, acts.size() * sizeof(float));
+
+    struct ggml_cgraph * graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, c);
+
+    ggml_backend_cpu_set_n_threads(backend, n_threads);
+    ggml_backend_cpu_set_use_ref(backend, use_ref);
+
+    // Warm up once so the timed run does not include first-touch page faults.
+    ggml_backend_graph_compute(backend, graph);
+    const int64_t t0 = ggml_time_us();
+    ggml_backend_graph_compute(backend, graph);
+    const int64_t t1 = ggml_time_us();
+
+    const double secs = (t1 - t0) / 1e6;
+    const double flops = 2.0 * (double) m * (double) n * (double) k;
+    BenchResult r{secs > 0 ? flops / secs / 1e9 : 0.0, secs * 1000.0};
+
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    return r;
+}
+
+} // namespace
+
+JNIEXPORT jstring JNICALL
+Java_org_cycloptics_app_engine_VlmBridge_nativeSelfTest(JNIEnv * env, jclass, jint threads) {
+    const int nth = threads > 0 ? threads : 4;
+    // The real encoder shape: 1152x1152 projection over 696 patches.
+    const int m = 1152, n = 696, k = 1152;
+    const double gflop = 2.0 * m * n * k / 1e9;
+
+    LOGI("selftest: start, shape %dx%dx%d = %.2f GFLOP per multiply, threads=%d", m, n, k, gflop, nth);
+    LOGI("selftest: %s", llama_print_system_info());
+
+    for (int cpu = 0; cpu < 8; cpu++) {
+        double mhz = read_freq_mhz(cpu);
+        if (mhz > 0) LOGI("selftest: cpu%d %.0f MHz", cpu, mhz);
+    }
+    // MTE is on for debuggable apps on capable devices; synchronous tag checks
+    // are a debugging aid that can dominate a memory-bound kernel.
+    long tagctl = prctl(PR_GET_TAGGED_ADDR_CTRL, 0, 0, 0, 0);
+    LOGI("selftest: PR_GET_TAGGED_ADDR_CTRL=%ld (bit0=tagged addr, bits1-2=MTE TCF: 1=sync 2=async)", tagctl);
+
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    if (!backend) {
+        return env->NewStringUTF("selftest: could not create a CPU backend");
+    }
+
+    std::string report;
+    char line[256];
+    struct Case { const char * label; ggml_type type; int threads; bool ref; };
+    const Case cases[] = {
+        {"fp16 1thread",  GGML_TYPE_F16, 1,   false},
+        {"fp16 Nthreads", GGML_TYPE_F16, nth, false},
+        {"fp16 use_ref",  GGML_TYPE_F16, 1,   true},
+        {"fp32 1thread",  GGML_TYPE_F32, 1,   false},
+        {"fp32 Nthreads", GGML_TYPE_F32, nth, false},
+    };
+    for (const Case & c : cases) {
+        BenchResult r = bench_mul_mat(backend, c.type, m, n, k, c.threads, c.ref);
+        snprintf(line, sizeof(line), "%-14s %8.1f ms  %7.2f GFLOP/s", c.label, r.ms, r.gflops);
+        LOGI("selftest: %s", line);
+        report += line;
+        report += "\n";
+    }
+    for (int cpu = 4; cpu < 8; cpu++) {
+        double mhz = read_freq_mhz(cpu);
+        if (mhz > 0) LOGI("selftest: after, cpu%d %.0f MHz", cpu, mhz);
+    }
+    ggml_backend_cpu_set_use_ref(backend, false);
+    ggml_backend_free(backend);
+    LOGI("selftest: done");
+    return env->NewStringUTF(report.c_str());
 }
 
 JNIEXPORT jboolean JNICALL
