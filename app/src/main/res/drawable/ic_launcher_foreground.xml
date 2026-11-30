@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cycloptics mark: one eye on a page.
+  Drawn inside the 66dp adaptive-icon safe zone (21..87 of the 108dp canvas).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Page with a folded top-right corner. -->
+    <path
+        android:pathData="M36,23 L64,23 L76,35 L76,80 A5,5 0 0 1 71,85 L36,85 A5,5 0 0 1 31,80 L31,28 A5,5 0 0 1 36,23 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M64,23 L76,35 L67,35 A3,3 0 0 1 64,32 Z"
+        android:fillColor="#FFC9CEF2" />
+
+    <!-- The single eye. -->
+    <path
+        android:pathData="M36.5,50 C42,39.5 65,39.5 70.5,50 C65,60.5 42,60.5 36.5,50 Z"
+        android:fillColor="#FF16205E" />
+    <path
+        android:pathData="M53.5,50 m-7.6,0 a7.6,7.6 0 1 0 15.2,0 a7.6,7.6 0 1 0 -15.2,0"
+        android:fillColor="#FFFFB868" />
+    <path
+        android:pathData="M53.5,50 m-3.5,0 a3.5,3.5 0 1 0 7,0 a3.5,3.5 0 1 0 -7,0"
+        android:fillColor="#FF10173F" />
+    <path
+        android:pathData="M50.8,47.2 m-1.7,0 a1.7,1.7 0 1 0 3.4,0 a1.7,1.7 0 1 0 -3.4,0"
+        android:fillColor="#FFFFFFFF" />
+
+    <!-- Recognised text. -->
+    <path
+        android:pathData="M38,67 h31 a1.6,1.6 0 0 1 0,3.2 h-31 a1.6,1.6 0 0 1 0,-3.2 Z"
+        android:fillColor="#FF4355B9" />
+    <path
+        android:pathData="M38,74 h20 a1.6,1.6 0 0 1 0,3.2 h-20 a1.6,1.6 0 0 1 0,-3.2 Z"
+        android:fillColor="#FF9AA4E0" />
+</vector>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose owns the real palette; this is only the window splash background. -->
+    <style name="Theme.Cycloptics" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/windowBackground</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

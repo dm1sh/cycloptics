@@ -1,0 +1,22 @@
+Cycloptics turns photographs, PDFs and DjVu files into clean Markdown without sending a single byte off your phone.
+
+It runs the full PaddleOCR-VL 1.6 pipeline locally. PP-DocLayoutV3 first finds every region of the page and works out the reading order, then a compact 0.9B vision-language model reads each region into text, HTML tables, LaTeX formulas or chart descriptions. The result is assembled in reading order, so columns, captions and footnotes land where they belong.
+
+<b>Three ways in</b>
+• Photos — pick one or many images through the system photo picker
+• Camera — hand off to your camera app, no camera permission needed
+• Document — open a PDF or DjVu file and process it page by page
+
+<b>Editable output</b>
+The result is shown as rendered Markdown with real tables, typeset formulas and embedded figures. Switch to the Markdown tab to correct anything the model got wrong, then save a single self-contained .md file with every picture embedded as base64.
+
+<b>Bring your own weights</b>
+Cycloptics never downloads models. Fetch the three files yourself and grant access through the Storage Access Framework; the grant is remembered. You choose the trade-off: a balanced profile of about 1.2 GB, or a compact one of about 0.8 GB for phones with less memory.
+
+<b>Private by construction</b>
+The app declares no INTERNET permission, so it cannot open a network socket at all. No camera permission, no storage permission, no analytics, no accounts, no ads. Every model file and every document stays on the device.
+
+<b>Requirements</b>
+A 64-bit (arm64) device. 6 GB of RAM or more is recommended for the balanced profile; 4 GB works with the compact one. Recognition is CPU-bound: expect seconds per region rather than instant results, and keep the app in the foreground while a long document runs.
+
+Cycloptics is free software under GPL-3.0-or-later. The model weights are Apache-2.0 and are not distributed with the app.

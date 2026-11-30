@@ -1,0 +1,26 @@
+# Build output
+.gradle/
+build/
+app/build/
+app/.cxx/
+.cxx/
+local.properties
+out/
+dist/
+*.log
+
+# Signing material must never be committed
+keystore.properties
+*.jks
+*.keystore
+*.p12
+.secrets/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc

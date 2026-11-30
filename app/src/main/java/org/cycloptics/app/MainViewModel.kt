@@ -1,0 +1,257 @@
+package org.cycloptics.app
+
+import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.cycloptics.app.data.AppSettings
+import org.cycloptics.app.data.ModelSet
+import org.cycloptics.app.data.ModelStore
+import org.cycloptics.app.data.SettingsRepository
+import org.cycloptics.app.engine.OcrEngine
+import org.cycloptics.app.input.PageSource
+import org.cycloptics.app.input.PageSources
+import org.cycloptics.app.markdown.DocumentImages
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class Screen { HOME, MODELS, RESULT, SETTINGS, ABOUT }
+
+data class UiState(
+    val screen: Screen = Screen.HOME,
+    val running: Boolean = false,
+    val status: String = "",
+    val pageDone: Int = 0,
+    val pageCount: Int = 0,
+    val regionDone: Int = 0,
+    val regionCount: Int = 0,
+    val markdown: String = "",
+    val images: DocumentImages = DocumentImages(),
+    val editMode: Boolean = false,
+    val dirty: Boolean = false,
+    val error: String? = null,
+    val notice: String? = null,
+    val stats: String = "",
+    val sourceName: String = "",
+    val engineLoaded: Boolean = false,
+)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    val settingsRepository = SettingsRepository(app)
+    val modelStore = ModelStore(app)
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settings
+    val models: StateFlow<ModelSet> = modelStore.models
+
+    private var engine: OcrEngine? = null
+    private var job: Job? = null
+    private var pendingCameraUri: Uri? = null
+
+    fun navigate(screen: Screen) { _ui.value = _ui.value.copy(screen = screen, error = null) }
+
+    fun consumeNotice() { _ui.value = _ui.value.copy(notice = null) }
+    fun consumeError() { _ui.value = _ui.value.copy(error = null) }
+
+    fun updateSettings(block: (AppSettings) -> AppSettings) {
+        val before = settings.value
+        settingsRepository.update(block)
+        val after = settings.value
+        val needsReload = before.threads != after.threads ||
+            before.contextSize != after.contextSize ||
+            before.batchSize != after.batchSize ||
+            before.imageMaxTokens != after.imageMaxTokens ||
+            before.useNnapi != after.useNnapi
+        if (needsReload) releaseEngine()
+    }
+
+    fun releaseEngine() {
+        engine?.close()
+        engine = null
+        _ui.value = _ui.value.copy(engineLoaded = false)
+    }
+
+    fun pickCameraUri(uri: Uri) { pendingCameraUri = uri }
+
+    fun onCameraResult(success: Boolean) {
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) startImages(listOf(uri), "Camera capture")
+    }
+
+    fun startImages(uris: List<Uri>, name: String? = null) {
+        if (uris.isEmpty()) return
+        val label = name ?: if (uris.size == 1) displayName(uris[0]) else "${uris.size} images"
+        launchJob { PageSources.images(getApplication(), uris, label) }
+    }
+
+    fun startDocument(uri: Uri) {
+        val label = displayName(uri)
+        launchJob { PageSources.document(getApplication(), uri, label) }
+    }
+
+    private fun displayName(uri: Uri): String {
+        var name = uri.lastPathSegment ?: "document"
+        runCatching {
+            getApplication<Application>().contentResolver
+                .query(uri, null, null, null, null)?.use { c ->
+                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && i >= 0) c.getString(i)?.let { name = it }
+                }
+        }
+        return name
+    }
+
+    private fun launchJob(makeSource: () -> PageSource) {
+        if (_ui.value.running) return
+        val modelSet = models.value
+        if (!modelSet.isComplete) {
+            _ui.value = _ui.value.copy(
+                screen = Screen.MODELS,
+                notice = "Select all three model files before running OCR.",
+            )
+            return
+        }
+
+        val images = DocumentImages()
+        _ui.value = _ui.value.copy(
+            screen = Screen.RESULT,
+            running = true,
+            status = "Preparing…",
+            pageDone = 0, pageCount = 0, regionDone = 0, regionCount = 0,
+            markdown = "", images = images,
+            editMode = false, dirty = false, error = null, stats = "",
+        )
+
+        job = viewModelScope.launch(Dispatchers.Default) {
+            var source: PageSource? = null
+            val started = System.currentTimeMillis()
+            try {
+                source = makeSource()
+                val total = source.pageCount
+                if (total <= 0) throw IllegalStateException("The document has no pages.")
+                _ui.value = _ui.value.copy(pageCount = total, sourceName = source.displayName)
+
+                val cfg = settings.value
+                val e = engine ?: OcrEngine(getApplication(), modelSet, cfg).also { engine = it }
+                e.ensureLoaded { s -> _ui.value = _ui.value.copy(status = s) }
+                _ui.value = _ui.value.copy(engineLoaded = true)
+
+                val pages = ArrayList<String>(total)
+                var regionTotal = 0
+                var fallbacks = 0
+                for (p in 0 until total) {
+                    _ui.value = _ui.value.copy(pageDone = p, status = "Rendering page ${p + 1} of $total…")
+                    val bitmap = source.render(p, cfg.maxPageEdge)
+                    val outcome = e.recognizePage(
+                        page = bitmap,
+                        pageIndex = p,
+                        images = images,
+                        onStatus = { s -> _ui.value = _ui.value.copy(status = s) },
+                        onRegionProgress = { done, count ->
+                            _ui.value = _ui.value.copy(regionDone = done, regionCount = count)
+                        },
+                    )
+                    bitmap.recycle()
+                    regionTotal += outcome.regionCount
+                    if (outcome.usedFallback) fallbacks++
+                    pages += if (total > 1) {
+                        "<!-- page ${p + 1} -->\n\n${outcome.markdown}"
+                    } else {
+                        outcome.markdown
+                    }
+                    _ui.value = _ui.value.copy(
+                        pageDone = p + 1,
+                        markdown = pages.joinToString("\n\n---\n\n"),
+                    )
+                }
+
+                val secs = (System.currentTimeMillis() - started) / 1000.0
+                _ui.value = _ui.value.copy(
+                    running = false,
+                    status = "Done",
+                    markdown = pages.joinToString("\n\n---\n\n"),
+                    stats = buildString {
+                        append("$total page${if (total == 1) "" else "s"} · $regionTotal regions · ")
+                        append(String.format(Locale.US, "%.1f s", secs))
+                        if (secs > 0) append(String.format(Locale.US, " · %.2f s/page", secs / total))
+                        if (fallbacks > 0) append(" · $fallbacks whole-page fallback")
+                    },
+                )
+                if (!cfg.keepModelLoaded) releaseEngine()
+            } catch (_: CancellationException) {
+                _ui.value = _ui.value.copy(running = false, status = "Cancelled", notice = "Run cancelled.")
+            } catch (t: Throwable) {
+                _ui.value = _ui.value.copy(
+                    running = false,
+                    status = "Failed",
+                    error = t.message ?: t.javaClass.simpleName,
+                )
+            } finally {
+                runCatching { source?.close() }
+            }
+        }
+    }
+
+    fun cancelRun() {
+        engine?.cancel()
+        job?.cancel()
+    }
+
+    fun setEditMode(on: Boolean) { _ui.value = _ui.value.copy(editMode = on) }
+
+    fun updateMarkdown(text: String) {
+        _ui.value = _ui.value.copy(markdown = text, dirty = true)
+    }
+
+    fun suggestedFileName(): String {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val base = _ui.value.sourceName.substringBeforeLast('.').ifBlank { "document" }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
+        return "$base-$stamp.md"
+    }
+
+    fun exportMarkdown(): String {
+        val state = _ui.value
+        return if (settings.value.embedFigures) state.images.embed(state.markdown) else state.markdown
+    }
+
+    fun saveTo(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val text = exportMarkdown()
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")?.use {
+                        it.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("Could not open the destination file")
+                }
+                _ui.value = _ui.value.copy(
+                    dirty = false,
+                    notice = "Saved ${text.length} characters" +
+                        if (!_ui.value.images.isEmpty()) " with embedded figures" else "",
+                )
+            } catch (t: Throwable) {
+                _ui.value = _ui.value.copy(error = "Save failed: ${t.message}")
+            }
+        }
+    }
+
+    override fun onCleared() {
+        engine?.close()
+        engine = null
+        super.onCleared()
+    }
+}

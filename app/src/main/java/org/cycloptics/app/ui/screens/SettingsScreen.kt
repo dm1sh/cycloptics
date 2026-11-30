@@ -1,0 +1,226 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package org.cycloptics.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import org.cycloptics.app.data.AppSettings
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    engineLoaded: Boolean,
+    onChange: ((AppSettings) -> AppSettings) -> Unit,
+    onUnload: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SectionTitle("Inference")
+            SliderRow(
+                label = "CPU threads",
+                value = settings.threads.toFloat(),
+                range = 1f..8f,
+                steps = 6,
+                display = settings.threads.toString(),
+                help = "Half your cores is usually fastest: little cores hold the batch back.",
+            ) { v -> onChange { it.copy(threads = v.roundToInt()) } }
+
+            SliderRow(
+                label = "Context window",
+                value = settings.contextSize.toFloat(),
+                range = 2048f..16384f,
+                steps = 6,
+                display = "${settings.contextSize} tokens",
+                help = "Larger costs RAM. 8192 is plenty for a single region.",
+            ) { v -> onChange { it.copy(contextSize = (v.roundToInt() / 512) * 512) } }
+
+            SliderRow(
+                label = "Max new tokens per region",
+                value = settings.maxNewTokens.toFloat(),
+                range = 256f..4096f,
+                steps = 6,
+                display = settings.maxNewTokens.toString(),
+                help = "A dense table can need more; a paragraph rarely needs 300.",
+            ) { v -> onChange { it.copy(maxNewTokens = (v.roundToInt() / 128) * 128) } }
+
+            SliderRow(
+                label = "Vision token budget",
+                value = settings.imageMaxTokens.toFloat(),
+                range = 256f..4096f,
+                steps = 6,
+                display = settings.imageMaxTokens.toString(),
+                help = "Caps the encoder cost per crop. Lower is faster and slightly less accurate.",
+            ) { v -> onChange { it.copy(imageMaxTokens = (v.roundToInt() / 128) * 128) } }
+
+            SwitchRow(
+                label = "Try NNAPI for layout",
+                help = "May accelerate PP-DocLayoutV3 on some devices; falls back to CPU.",
+                checked = settings.useNnapi,
+            ) { v -> onChange { it.copy(useNnapi = v) } }
+
+            SwitchRow(
+                label = "Keep models in memory",
+                help = "Faster for the next document, but holds roughly a gigabyte of RAM.",
+                checked = settings.keepModelLoaded,
+            ) { v -> onChange { it.copy(keepModelLoaded = v) } }
+
+            if (engineLoaded) {
+                TextButton(onClick = onUnload) { Text("Unload models now") }
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            SectionTitle("Document")
+
+            SliderRow(
+                label = "Layout score threshold",
+                value = settings.layoutThreshold,
+                range = 0.2f..0.9f,
+                steps = 6,
+                display = String.format(java.util.Locale.US, "%.2f", settings.layoutThreshold),
+                help = "Lower keeps more regions (including false ones); higher drops faint blocks.",
+            ) { v -> onChange { it.copy(layoutThreshold = (v * 100).roundToInt() / 100f) } }
+
+            SliderRow(
+                label = "Page raster size",
+                value = settings.maxPageEdge.toFloat(),
+                range = 1200f..3600f,
+                steps = 5,
+                display = "${settings.maxPageEdge} px",
+                help = "Longest edge used when rasterising PDF/DjVu pages.",
+            ) { v -> onChange { it.copy(maxPageEdge = (v.roundToInt() / 100) * 100) } }
+
+            SwitchRow(
+                label = "Drop headers, footers and page numbers",
+                help = "Removes running furniture from the output.",
+                checked = settings.dropPageFurniture,
+            ) { v -> onChange { it.copy(dropPageFurniture = v) } }
+
+            SwitchRow(
+                label = "Embed figures as base64 on save",
+                help = "Produces a single self-contained .md file. Turn off to keep short image references.",
+                checked = settings.embedFigures,
+            ) { v -> onChange { it.copy(embedFigures = v) } }
+
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            SectionTitle("Appearance")
+            SwitchRow(
+                label = "Dynamic colour",
+                help = "Follow your wallpaper palette on Android 12 and newer.",
+                checked = settings.dynamicColor,
+            ) { v -> onChange { it.copy(dynamicColor = v) } }
+
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    display: String,
+    help: String,
+    onChange: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(
+                display,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            steps = steps,
+        )
+        Text(
+            help,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    label: String,
+    help: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                help,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}

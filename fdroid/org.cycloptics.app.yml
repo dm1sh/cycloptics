@@ -1,0 +1,40 @@
+# Example fdroiddata recipe for Cycloptics.
+#
+# Copy into fdroiddata/metadata/org.cycloptics.app.yml when opening the inclusion
+# merge request. Version blocks are generated from git tags by `fdroid checkupdates`.
+
+Categories:
+  - Reading
+  - Science & Education
+License: GPL-3.0-or-later
+AuthorName: Cycloptics contributors
+SourceCode: https://github.com/dm1sh/cycloptics
+IssueTracker: https://github.com/dm1sh/cycloptics/issues
+Changelog: https://github.com/dm1sh/cycloptics/releases
+
+AutoName: Cycloptics
+
+RepoType: git
+Repo: https://github.com/dm1sh/cycloptics.git
+
+Builds:
+  - versionName: 1.0.0
+    versionCode: 1
+    commit: v1.0.0
+    subdir: app
+    submodules: true
+    sudo:
+      - apt-get update
+      - apt-get install -y cmake ninja-build
+    gradle:
+      - yes
+    ndk: 28.2.13676358
+    scandelete:
+      - third_party/llama.cpp/tests
+    # No scanignore is required: the only committed binary is the official
+    # gradle-wrapper.jar, whose SHA-256 fdroidserver already recognises.
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.0.0
+CurrentVersionCode: 1

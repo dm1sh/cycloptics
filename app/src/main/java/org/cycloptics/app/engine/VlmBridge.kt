@@ -1,0 +1,110 @@
+package org.cycloptics.app.engine
+
+import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
+import java.io.Closeable
+
+/**
+ * Thin, synchronous JNI binding to llama.cpp + mtmd.
+ *
+ * Everything here blocks; callers must stay off the main thread. A [Session]
+ * owns native memory and must be closed.
+ */
+object VlmBridge {
+    init {
+        System.loadLibrary("cycloptics")
+        nativeInitLogging()
+    }
+
+    external fun nativeInitLogging()
+    external fun nativeVersion(): String
+    external fun nativeLastError(): String
+    external fun nativeCreate(
+        textFd: Int,
+        mmprojFd: Int,
+        threads: Int,
+        nCtx: Int,
+        nBatch: Int,
+        imageMaxTokens: Int,
+    ): Long
+
+    external fun nativeRecognize(
+        handle: Long,
+        rgb: ByteArray,
+        width: Int,
+        height: Int,
+        taskPrompt: String,
+        maxTokens: Int,
+    ): String?
+
+    external fun nativeCancel(handle: Long)
+    external fun nativeFree(handle: Long)
+
+    /** Task prompts understood by PaddleOCR-VL 1.5 / 1.6. */
+    object Task {
+        const val OCR = "OCR:"
+        const val TABLE = "Table Recognition:"
+        const val FORMULA = "Formula Recognition:"
+        const val CHART = "Chart Recognition:"
+        const val SEAL = "Seal Recognition:"
+        const val SPOTTING = "Spotting:"
+    }
+
+    class Session internal constructor(private var handle: Long) : Closeable {
+        val isOpen: Boolean get() = handle != 0L
+
+        /**
+         * @param bitmap an RGB page crop; converted to packed RGB888 here so the
+         *   native side never has to touch Android graphics classes.
+         */
+        fun recognize(bitmap: Bitmap, task: String, maxTokens: Int): String {
+            val h = handle
+            check(h != 0L) { "Session is closed" }
+            val w = bitmap.width
+            val hgt = bitmap.height
+            val pixels = IntArray(w * hgt)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, hgt)
+            val rgb = ByteArray(w * hgt * 3)
+            var o = 0
+            for (p in pixels) {
+                rgb[o++] = ((p shr 16) and 0xff).toByte()
+                rgb[o++] = ((p shr 8) and 0xff).toByte()
+                rgb[o++] = (p and 0xff).toByte()
+            }
+            return nativeRecognize(h, rgb, w, hgt, task, maxTokens)
+                ?: throw VlmException(nativeLastError().ifBlank { "Recognition failed" })
+        }
+
+        fun cancel() {
+            handle.takeIf { it != 0L }?.let { nativeCancel(it) }
+        }
+
+        override fun close() {
+            val h = handle
+            if (h != 0L) {
+                handle = 0
+                nativeFree(h)
+            }
+        }
+    }
+
+    /**
+     * Opens both GGUF files through SAF file descriptors. The descriptors must
+     * stay open for the lifetime of the session because llama.cpp mmaps
+     * `/proc/self/fd/<n>`; closing them early unmaps the weights.
+     */
+    fun open(
+        text: ParcelFileDescriptor,
+        mmproj: ParcelFileDescriptor,
+        threads: Int,
+        contextSize: Int,
+        batchSize: Int,
+        imageMaxTokens: Int,
+    ): Session {
+        val h = nativeCreate(text.fd, mmproj.fd, threads, contextSize, batchSize, imageMaxTokens)
+        if (h == 0L) throw VlmException(nativeLastError().ifBlank { "Could not load the model" })
+        return Session(h)
+    }
+}
+
+class VlmException(message: String) : RuntimeException(message)

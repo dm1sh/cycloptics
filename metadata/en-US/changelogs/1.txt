@@ -1,0 +1,10 @@
+First release.
+
+• Full PaddleOCR-VL 1.6 pipeline on device: PP-DocLayoutV3 layout analysis plus
+  the 0.9B recognizer, both running locally.
+• Input from the photo picker, the camera app, or a PDF/DjVu document.
+• Models supplied by the user through the Storage Access Framework; nothing is
+  downloaded by the app.
+• Rendered Markdown with tables, LaTeX formulas and figures, editable as raw
+  Markdown, saved as a single file with base64-embedded images.
+• No network permission, no camera permission, no analytics.

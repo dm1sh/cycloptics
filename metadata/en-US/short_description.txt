@@ -1,0 +1,1 @@
+Offline document OCR to Markdown: text, tables, formulas and figures

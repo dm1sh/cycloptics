@@ -1,0 +1,171 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 28.2.13676358
+  CMAKE_VERSION: 3.22.1
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+
+jobs:
+  # ------------------------------------------------------------------ #
+  # Cheap gate: catch licensing / binary / permission regressions before
+  # spending twenty minutes on a native build.
+  # ------------------------------------------------------------------ #
+  compliance:
+    name: F-Droid compliance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify FOSS constraints
+        run: python3 scripts/verify_foss.py
+
+      - name: Verify pinned submodules are present
+        run: |
+          test -f third_party/llama.cpp/CMakeLists.txt
+          test -f third_party/djvulibre/libdjvu/ddjvuapi.cpp
+          git submodule status
+
+  # ------------------------------------------------------------------ #
+  # Debug and release APKs, both signed with the repository key.
+  # ------------------------------------------------------------------ #
+  build:
+    name: APK (${{ matrix.variant }})
+    needs: compliance
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [debug, release]
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install NDK and CMake
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Cache native objects
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ccache
+            app/.cxx
+          key: cxx-${{ matrix.variant }}-${{ hashFiles('app/src/main/cpp/**', '.gitmodules') }}
+          restore-keys: cxx-${{ matrix.variant }}-
+
+      - name: Build ${{ matrix.variant }}
+        env:
+          CYCLOPTICS_KEYSTORE_BASE64: ${{ secrets.CYCLOPTICS_KEYSTORE_BASE64 }}
+          CYCLOPTICS_KEYSTORE_PASSWORD: ${{ secrets.CYCLOPTICS_KEYSTORE_PASSWORD }}
+          CYCLOPTICS_KEY_ALIAS: ${{ secrets.CYCLOPTICS_KEY_ALIAS }}
+          CYCLOPTICS_KEY_PASSWORD: ${{ secrets.CYCLOPTICS_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          if [ "${{ matrix.variant }}" = "debug" ]; then
+            ./gradlew --no-daemon :app:assembleDebug | tee gradle-debug.log
+          else
+            ./gradlew --no-daemon :app:assembleRelease | tee gradle-release.log
+          fi
+
+      - name: Check the merged manifest has no network permission
+        run: |
+          python3 scripts/verify_foss.py --apk-manifest \
+            $(find app/build/intermediates -name AndroidManifest.xml -path '*merged*' | head -1)
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          find app/build/outputs/apk -name '*.apk' -exec cp -v {} out/ \;
+          for f in out/*.apk; do
+            mv "$f" "out/cycloptics-${{ matrix.variant }}-${GITHUB_SHA::7}.apk"
+          done
+          ls -la out
+          sha256sum out/*.apk | tee out/SHA256SUMS.txt
+
+      - name: Verify signature
+        run: |
+          BT="${ANDROID_SDK_ROOT}/build-tools/36.0.0"
+          for f in out/*.apk; do "$BT/apksigner" verify --print-certs "$f" | head -5; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cycloptics-${{ matrix.variant }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.variant }}
+          path: |
+            gradle-*.log
+            app/.cxx/**/*.log
+          if-no-files-found: ignore
+
+  # ------------------------------------------------------------------ #
+  # Tagged builds become a GitHub release with both APKs.
+  # ------------------------------------------------------------------ #
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          draft: false
