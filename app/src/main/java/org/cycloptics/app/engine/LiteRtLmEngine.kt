@@ -66,9 +66,11 @@ object LiteRtLmEngine {
             check(!closed) { "Session is closed" }
             cancelRequested = false
 
-            val png = ByteArrayOutputStream(bitmap.width * bitmap.height / 4).also {
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            val square = letterbox(bitmap)
+            val png = ByteArrayOutputStream(square.width * square.height / 4).also {
+                square.compress(Bitmap.CompressFormat.PNG, 100, it)
             }.toByteArray()
+            if (square !== bitmap) square.recycle()
             val contents = Contents.of(Content.Text(task), Content.ImageBytes(png))
             val budget = if (maxTokens > 0) maxTokens else maxOutputTokens
 
@@ -147,6 +149,21 @@ object LiteRtLmEngine {
             val out = synchronized(text) { text.toString() }
             DiagLog.i(TAG, "recognize task=$task in ${elapsed}ms, ${out.length} chars, backend=$backendLabel")
 
+            // A stopped task has usually produced most of its text already. The
+            // device log shows region 2 yielding 396 chars (int8) and 454 (fp16)
+            // before the 60 s deadline -- and all of it was being thrown away,
+            // which is why a run that demonstrably read text ended up empty.
+            // Partial output is far more useful than none.
+            val stopped = timedOut || abandoned || cancelRequested
+            val cancelledNatively = failure?.let { isCancellation(it) } ?: false
+            if (out.isNotEmpty() && (stopped || cancelledNatively)) {
+                DiagLog.w(
+                    TAG,
+                    "returning ${out.length} partial chars after " +
+                        if (stopped) "the deadline/cancel" else "a native cancellation",
+                )
+                return out.trim()
+            }
             failure?.let { throw asRecognizeError(it) }
             if (cancelRequested) throw CancellationException("(cancelled)")
             if (timedOut || abandoned) {
@@ -180,6 +197,12 @@ object LiteRtLmEngine {
                 .filterIsInstance<Content.Text>()
                 .joinToString("") { it.text }
 
+        /** LiteRT-LM reports a stopped task as an error whose message says CANCELLED. */
+        private fun isCancellation(t: Throwable): Boolean {
+            val m = t.message ?: return false
+            return m.contains("CANCELLED", true) || m.contains("cancelled", true)
+        }
+
         private fun asRecognizeError(t: Throwable): Throwable = when (t) {
             is CancellationException -> t
             is VlmException -> t
@@ -208,6 +231,28 @@ object LiteRtLmEngine {
             maxNumImages = 1,
             cacheDir = cacheDir.absolutePath,
         )
+    }
+
+    /**
+     * Pads a crop to a square on a white background.
+     *
+     * These bundles use a static 560x560 vision input. Handing it a 994x48 title
+     * crop means a 20:1 image stretched to 1:1: glyphs become tall and narrow and
+     * the model starts inventing text. On device that showed up as a title
+     * "recognised" into 396-454 characters that ran until the deadline, while a
+     * 5.6:1 crop returned a sensible 12. Padding keeps the aspect ratio honest;
+     * the text ends up smaller, but it is the right shape.
+     */
+    private fun letterbox(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w == h) return src
+        val side = maxOf(w, h)
+        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        canvas.drawBitmap(src, ((side - w) / 2).toFloat(), ((side - h) / 2).toFloat(), null)
+        return out
     }
 
     /**

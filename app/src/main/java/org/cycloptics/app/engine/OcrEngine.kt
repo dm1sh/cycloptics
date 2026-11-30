@@ -89,7 +89,7 @@ class OcrEngine(
                 variant = info.variant,
                 preference = settings.liteRtBackend,
                 threads = settings.threads,
-                maxNumTokens = settings.contextSize,
+                maxNumTokens = minOf(settings.contextSize, LITERT_MAX_KV),
                 maxOutputTokens = settings.maxNewTokens,
                 deadlineMs = REGION_DEADLINE_MS,
                 cacheDir = java.io.File(context.cacheDir, "litertlm"),
@@ -161,6 +161,12 @@ class OcrEngine(
         images: DocumentImages,
         onStatus: (String) -> Unit,
         onRegionProgress: (done: Int, total: Int) -> Unit,
+        /**
+         * Called with everything read on this page so far, after each region.
+         * Without it a cancel or a crash mid-page loses the regions that already
+         * succeeded, because the page is only assembled at the end.
+         */
+        onPartial: (String) -> Unit = {},
     ): PageOutcome {
         val started = System.currentTimeMillis()
         raiseWorkerPriority("recognizePage")
@@ -243,6 +249,7 @@ class OcrEngine(
                 "${raw.length} chars")
             val block = render(region.label, raw)
             if (block.isNotBlank()) parts += block
+            onPartial(parts.joinToString("\n\n").trim())
         }
         onRegionProgress(usable.size, usable.size)
 
@@ -368,6 +375,9 @@ class OcrEngine(
         private const val FALLBACK_MAX_PIXELS = 600_000L
         private const val RELAXED_THRESHOLD = 0.3f
         private const val MIN_CROP_EDGE = 48
+        // The published PaddleOCR-VL bundles carry a 4096-entry KV cache. Asking
+        // for the llama.cpp default of 8192 allocates a cache the model cannot use.
+        private const val LITERT_MAX_KV = 4096
         // Matches the native llama.cpp deadline so both engines fail the same way.
         private const val REGION_DEADLINE_MS = 60_000L
 

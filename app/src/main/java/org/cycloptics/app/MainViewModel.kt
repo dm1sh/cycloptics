@@ -206,6 +206,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         onRegionProgress = { done, count ->
                             _ui.value = _ui.value.copy(regionDone = done, regionCount = count)
                         },
+                        onPartial = { partial ->
+                            // Publish as we go: a cancel or a crash mid-page must
+                            // not discard the regions that already succeeded.
+                            val soFar = if (total > 1) {
+                                pages + "<!-- page ${p + 1} -->\n\n$partial"
+                            } else {
+                                pages + partial
+                            }
+                            _ui.value = _ui.value.copy(markdown = soFar.joinToString("\n\n---\n\n"))
+                        },
                     )
                     bitmap.recycle()
                     regionTotal += outcome.regionCount
@@ -262,7 +272,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (!cfg.keepModelLoaded) releaseEngine()
             } catch (_: CancellationException) {
                 if (epoch == runEpoch) {
-                    _ui.value = _ui.value.copy(running = false, status = "Cancelled", notice = "Run cancelled.")
+                    val kept = _ui.value.markdown.isNotBlank()
+                    _ui.value = _ui.value.copy(
+                        running = false,
+                        status = "Cancelled",
+                        notice = if (kept) {
+                            "Cancelled. Everything already recognised is kept."
+                        } else {
+                            "Run cancelled before any text was read."
+                        },
+                    )
                 }
             } catch (t: Throwable) {
                 if (epoch == runEpoch) {

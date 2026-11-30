@@ -692,3 +692,73 @@ the JNI layer appends to the same path, and Settings can export it.
 And an empty result is no longer silent: a region that threw was logged and turned
 into `""`, so a page where every region failed produced an empty document with no
 error. The run now reports how many regions failed and the first reason.
+
+## 14. Self-test: ggml is fast, and LiteRT-LM already reads text
+
+### The self-test settles the ggml question
+
+Pixel 9, `fa939be`, 1152×696×1152 = 1.85 GFLOP per multiply:
+
+| case | time | GFLOP/s |
+|---|---|---|
+| fp16, 1 thread | 105.8 ms | **17.45** |
+| fp16, 4 threads | 58.5 ms | **31.58** |
+| fp16, `use_ref`, 1 thread | 107.1 ms | 17.25 |
+| fp32, 1 thread | 30.5 ms | **60.57** |
+| fp32, 4 threads | 28.3 ms | **65.22** |
+
+`tagged_addr_ctrl = 0x7fff7` — MTE **is** enabled (sync+async, mask 0xfffe), and
+ggml still hits 17–65 GFLOP/s with it on. So MTE is not crippling the kernels
+either. Cores 4–6 read 1795 MHz before the run and 648 MHz after (idle), core 7
+2687 → 3105 MHz; no evidence of a frequency cap.
+
+**ggml matmul is 17–31 GFLOP/s for fp16, not 1 GFLOP/s.** The whole 573 GFLOP
+vision tower should take ~18 s at that rate, not ~8 minutes. The encoder's
+per-group timings therefore do not reflect matmul throughput, and the remaining
+gap is in the encoder graph rather than in the kernels, the compiler, MTE or the
+scheduler. Two oddities worth following when that is picked up again: `use_ref`
+costs the same as the normal path, and fp16 is 3.5× *slower* than fp32, which
+suggests the fp16 path converts to fp32 rather than using fp16 arithmetic.
+
+The llama.cpp encoder question stays open. It is no longer on the critical path,
+because of the next result.
+
+### LiteRT-LM works — we were discarding its output
+
+Log `a58614611415`, both bundles, same page:
+
+| | region 1 (268×48 title) | region 2 (994×48 title) |
+|---|---|---|
+| int8 → CPU | 10.6 s, **12 chars** | 60 s deadline, **396 chars** |
+| fp16 → GPU | 19.5 s, **12 chars** | 60 s deadline, **454 chars** |
+
+Backend selection worked exactly as designed (`int8 decoder → CPU`, fp16 on GPU),
+the XNNPACK weight cache was written beside the staged model, and text came back.
+The run still ended empty for two reasons, both ours:
+
+1. **A stopped task was treated as a total failure.** LiteRT-LM reports
+   `CANCELLED: Task cancelled` through `onError`, so `failure` was set and the 396
+   characters already streamed were thrown away. Partial output is now returned.
+2. **Markdown was only published per page.** Cancelling during region 2 discarded
+   region 1 as well. Text is now published after every region.
+
+### Why region 2 rambles
+
+A `paragraph_title` should be a dozen characters, not 400. These bundles use a
+**static 560×560** vision input, so a 994×48 crop is stretched from 20:1 to 1:1 —
+glyphs become tall and narrow and the model invents text until it runs out of
+budget. The 5.6:1 crop, distorted far less, returned a sensible 12 characters.
+Crops are now letterboxed to square on white before encoding, so the aspect ratio
+survives.
+
+Also capped `maxNumTokens` at **4096**: the bundles carry a 4096-entry KV cache and
+we were passing the llama.cpp default of 8192, allocating a cache the model cannot
+use.
+
+### Still open
+
+* Per-region latency is well above the model card's numbers (10.6 s for a tiny
+  crop vs 3.91 s for a whole page). Creating a fresh conversation per region is
+  the first thing to examine.
+* A `SEGV_MTESERR` crash at 20:08:35 with `OcrEngine.close` on the stack — a real
+  memory bug in teardown, separate from any of the above.

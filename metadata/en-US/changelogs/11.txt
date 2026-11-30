@@ -1,0 +1,14 @@
+Keep the text LiteRT-LM already read, and stop distorting wide crops.
+
+The device log shows both bundles working: a title read as 12 characters, and
+the next region producing 396 characters (int8) and 454 (fp16) before the 60 s
+limit. All of that was discarded, because a stopped task was treated as a total
+failure. Partial output is now returned instead.
+
+Text is also published after every region rather than at the end of a page, so
+cancelling no longer throws away the regions that already succeeded.
+
+These bundles use a fixed 560x560 vision input. A 994x48 title crop was being
+stretched from 20:1 to square, which makes glyphs illegible and the model invent
+text. Crops are now padded to square instead of distorted, and the KV cache is
+capped at the 4096 entries these bundles actually provide.
