@@ -13,10 +13,17 @@
 #include <android/log.h>
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include <dirent.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 #include "llama.h"
 #include "mtmd.h"
@@ -84,6 +91,72 @@ void llama_log_to_logcat(ggml_log_level level, const char * text, void *) {
     else if (level == GGML_LOG_LEVEL_WARN) prio = ANDROID_LOG_WARN;
     else if (level == GGML_LOG_LEVEL_DEBUG) prio = ANDROID_LOG_DEBUG;
     if (text && *text) __android_log_write(prio, "cycloptics.llama", text);
+}
+
+// Per-thread CPU accounting. The encoder is running at roughly 1 GFLOP/s on a
+// Tensor G4, which is scalar-single-core territory, so the question is whether
+// the ggml workers are (a) not running in parallel, (b) confined to the little
+// cores, or (c) starved. utime+stime vs wall time answers (a); `cpuset` answers
+// (b) -- Android puts THREAD_PRIORITY_BACKGROUND threads in /background, which
+// is little-cores-only; a CPU-time total far below wall time answers (c).
+struct ThreadSnap { long utime = 0; long stime = 0; };
+
+static ThreadSnap snap_threads(const char * when) {
+    ThreadSnap total;
+    DIR * d = opendir("/proc/self/task");
+    if (!d) return total;
+    struct dirent * e;
+    int shown = 0;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        const int tid = atoi(e->d_name);
+        if (tid <= 0) continue;
+        long nice = 0; int cpu = -1; char comm[64] = "?"; char cpuset[64] = "?";
+        char path[96];
+        snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+        FILE * f = fopen(path, "r");
+        if (!f) continue;
+        char buf[1024];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        if (n == 0) continue;
+        buf[n] = 0;
+        char * close = strrchr(buf, ')');
+        char * open = strchr(buf, '(');
+        if (!close || !open) continue;
+        size_t len = (size_t)(close - open - 1);
+        if (len >= sizeof comm) len = sizeof comm - 1;
+        memcpy(comm, open + 1, len); comm[len] = 0;
+        long vals[40] = {0};
+        int idx = 0;
+        char * tok = strtok(close + 1, " ");
+        while (tok && idx < 40) { vals[idx++] = strtol(tok, nullptr, 10); tok = strtok(nullptr, " "); }
+        nice = vals[19 - 3];
+        cpu  = (int) vals[39 - 3];
+        const long ut = vals[14 - 3], st = vals[15 - 3];
+        total.utime += ut; total.stime += st;
+        snprintf(path, sizeof path, "/proc/self/task/%d/cpuset", tid);
+        FILE * g = fopen(path, "r");
+        cpuset[0] = 0;
+        if (g) {
+            if (fgets(cpuset, sizeof cpuset, g)) {
+                char * nl = strchr(cpuset, '\n');
+                if (nl) *nl = 0;
+            }
+            fclose(g);
+        }
+        // Only report threads that have burned real CPU, plus the caller.
+        if (ut + st > 20 || tid == (int) gettid()) {
+            LOGI("thread[%s] tid=%d %-16s nice=%ld cpu=%d utime=%ld stime=%ld cpuset=%s",
+                 when, tid, comm, nice, cpu, ut, st, cpuset);
+            shown++;
+        }
+        if (shown > 24) break;
+    }
+    closedir(d);
+    LOGI("thread[%s] totals: utime=%ld stime=%ld ticks (USER_HZ=%ld)",
+         when, total.utime, total.stime, sysconf(_SC_CLK_TCK));
+    return total;
 }
 
 std::string jstr(JNIEnv * env, jstring s) {
@@ -367,9 +440,18 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeRecognize(
             s->enc_last_us.store(t_enc);
             s->eval_nodes.store(0);
             s->enc_group_start.store(0);
+            const ThreadSnap before = snap_threads("pre-encode");
             rc = mtmd_encode_chunk(s->mctx, chunk);
-            LOGI("prefill: vision encode %s in %.2fs",
-                 rc == 0 ? "ok" : "FAILED", (ggml_time_us() - t_enc) / 1e6);
+            const double enc_s = (ggml_time_us() - t_enc) / 1e6;
+            const ThreadSnap after = snap_threads("post-encode");
+            const double cpu_s = (double) ((after.utime - before.utime) +
+                                           (after.stime - before.stime)) /
+                                 (double) sysconf(_SC_CLK_TCK);
+            // cpu_s / enc_s is the effective parallelism: ~1 means the workers
+            // are not running together, ~4 means they are and the kernels are
+            // simply slow, well under 1 means they are being starved.
+            LOGI("prefill: vision encode %s in %.2fs, cpu=%.2fs, parallelism=%.2fx",
+                 rc == 0 ? "ok" : "FAILED", enc_s, cpu_s, enc_s > 0 ? cpu_s / enc_s : 0.0);
             if (rc != 0) break;
             if (s->should_stop()) { rc = -1; break; }
 

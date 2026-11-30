@@ -386,3 +386,64 @@ session mutex that a running encode holds. Opening Settings and toggling anythin
 during a stalled run would therefore block the main thread. Both `releaseEngine()`
 and `clearPreparedModels()` now cancel and close on `Dispatchers.IO`, with the
 model-file delete sequenced after the close so it cannot race the mmap.
+
+## 10. v1.0.4 measured it: ~1 GFLOP/s, and it is not the graph
+
+With the helper logger fixed and per-group timings in place, the device finally
+produced numbers. A 696-patch crop (174 tokens):
+
+| op of the group's last node | groups | mean ms |
+|---|---|---|
+| ADD | 7 | 6623 |
+| MUL_MAT | 5 | 6540 |
+| RESHAPE | 5 | 1887 |
+| UNARY (gelu) | 1 | 6385 |
+| ROPE | 1 | 3233 |
+| FLASH_ATTN_EXT | 1 | 781 |
+| CONT | 1 | 120 |
+
+128 nodes in 99 s — **~773 ms per node**, including groups whose heaviest member
+is a reshape. The group ending at `ffn_up` contains out-proj plus ffn_up, about
+8.7 GFLOP, in 7.5 s: **~1.16 GFLOP/s**. Extrapolated over 927 nodes that is ~12
+minutes per crop, which is exactly what was reported.
+
+1 GFLOP/s is scalar-single-core territory. A Tensor G4 with four big cores and
+fp16 arithmetic should be one to two orders of magnitude above this, so the
+kernels being compiled in (confirmed: `DOTPROD = 1`, `FP16_VA = 1`) is necessary
+but not sufficient — something is preventing them from running at speed.
+
+Ruled out by this run:
+* **Not the checkpointing.** With `checkpoints=off` (one uninterrupted graph
+  compute) it was just as slow. The user tested both.
+* **Not flash attention.** `FLASH_ATTN_EXT` groups are among the *cheapest*.
+* **Not NNAPI.** That switch only affects the ONNX layout model, never the VLM.
+* **Not image size.** 696 patches is tiny, and the cost per node is roughly
+  flat regardless of the op.
+* **Not layout.** It returns 9 regions / 7 usable in 2–3 s, every run.
+
+### 10.1 The hypothesis this build tests
+
+Android confines `THREAD_PRIORITY_BACKGROUND` threads to the `background`
+cpuset, which is **little cores only**, and a thread inherits its scheduling
+group from its creator. ggml's worker pool is created inside `nativeCreate`,
+from a `Dispatchers.Default` coroutine worker whose priority we never set. If
+those workers landed in `background`, four A520 cores at low priority would
+explain both the throughput and the enormous per-node latency (a spinning
+`ggml_barrier` waiting on a descheduled worker).
+
+Two changes:
+* `raiseWorkerPriority()` calls `Process.setThreadPriority(THREAD_PRIORITY_FOREGROUND)`
+  before `nativeCreate` — and again immediately before it, because staging can
+  suspend and resume on a different worker — and before each page.
+* `snap_threads()` dumps, for every thread that has burned real CPU, its `comm`,
+  nice, last CPU, `utime`, `stime` and **`/proc/self/task/<tid>/cpuset`**, before
+  and after each encode. It then reports
+  `parallelism = cpu_seconds / wall_seconds`.
+
+That single number discriminates the remaining possibilities:
+* **~1.0** — the workers are not running in parallel.
+* **~4.0** — they are, and the kernels themselves are slow.
+* **well under 1** — they are starved or blocked, not computing.
+
+and `cpuset=/background` with `cpu=0..3` would confirm the little-core theory
+directly. The CPU-threads slider (1–8) is already in Settings for cross-checking.

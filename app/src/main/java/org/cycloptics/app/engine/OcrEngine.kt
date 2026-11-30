@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Process
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -49,6 +50,13 @@ class OcrEngine(
         val textEntry = models.text ?: throw OcrException("No recognizer decoder selected.")
         val mmprojEntry = models.mmproj ?: throw OcrException("No vision tower (mmproj) selected.")
 
+        // Android confines THREAD_PRIORITY_BACKGROUND threads to the "background"
+        // cpuset, which is little-cores-only, and a thread inherits that group from
+        // its creator. ggml's worker pool is created inside nativeCreate, so the
+        // priority has to be raised BEFORE that or every worker lands on an A520.
+        // Measured effect of getting this wrong: ~1 GFLOP/s for the vision tower.
+        raiseWorkerPriority("ensureLoaded")
+
         // Refuse before touching native code if the CPU cannot run this build.
         CpuFeatures.requireSupported()
         Log.i(TAG, "cpu: ${CpuFeatures.describe()}")
@@ -66,6 +74,9 @@ class OcrEngine(
             val t = stage(ModelSlot.VLM_TEXT, textEntry, "recognizer decoder", onStatus)
             val m = stage(ModelSlot.VLM_MMPROJ, mmprojEntry, "vision tower", onStatus)
             onStatus("Loading recognizer (this can take a while)…")
+            // Re-assert on the thread that actually creates the ggml pool: staging
+            // above can suspend, and a coroutine may resume on a different worker.
+            raiseWorkerPriority("nativeCreate")
             vlm = VlmBridge.open(
                 textPath = t.absolutePath,
                 mmprojPath = m.absolutePath,
@@ -107,6 +118,17 @@ class OcrEngine(
 
     fun cancel() { vlm?.cancel() }
 
+    /**
+     * Coroutine workers do not inherit the UI thread's scheduling group, so put
+     * this thread in the foreground group explicitly. Idempotent and cheap.
+     */
+    private fun raiseWorkerPriority(where: String) {
+        val tid = Process.myTid()
+        val before = Process.getThreadPriority(tid)
+        Process.setThreadPriority(tid, Process.THREAD_PRIORITY_FOREGROUND)
+        Log.i(TAG, "priority[$where] tid=$tid $before -> ${Process.getThreadPriority(tid)}")
+    }
+
     suspend fun recognizePage(
         page: Bitmap,
         pageIndex: Int,
@@ -115,6 +137,7 @@ class OcrEngine(
         onRegionProgress: (done: Int, total: Int) -> Unit,
     ): PageOutcome {
         val started = System.currentTimeMillis()
+        raiseWorkerPriority("recognizePage")
         val analyzer = layout ?: throw OcrException("Layout model is not loaded.")
         val session = vlm ?: throw OcrException("Recognizer is not loaded.")
 
