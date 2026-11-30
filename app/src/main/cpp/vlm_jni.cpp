@@ -100,8 +100,10 @@ Java_org_cycloptics_app_engine_VlmBridge_nativeCreate(
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;          // CPU backend; see docs/RESEARCH.md §4
-    mp.use_mmap     = true;
-    mp.use_mlock    = false;
+    // b12621 folded use_mmap/use_mlock into a single load_mode enum.
+    // mmap without mlock: the kernel can evict clean weight pages under
+    // pressure, which is what keeps a 1.2 GB model alive on a 6 GB phone.
+    mp.load_mode    = LLAMA_LOAD_MODE_MMAP;
 
     const std::string text_path = fd_path(text_fd);
     s->model = llama_model_load_from_file(text_path.c_str(), mp);
