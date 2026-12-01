@@ -1,0 +1,10 @@
+First public release.
+
+Offline document OCR: photos, PDF and DjVu become clean Markdown on the device.
+PP-DocLayoutV3 finds the regions and reading order, PaddleOCR-VL-1.6 reads each
+one. LiteRT-LM bundle (fp16 on GPU, int8 on CPU) or GGUF.
+
+Layout editor: page tabs, drag to reorder, retype a region, tap a row to zoom.
+Tables, block and inline LaTeX, base64 figures. Markdown edits are kept.
+
+No INTERNET permission. Bring your own weights.

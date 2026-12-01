@@ -1,9 +1,0 @@
-Keep a diagnostic log the app owns, and explain an empty result.
-
-Android discards log output when it arrives in a burst, which is exactly what
-recognition produces: the last device capture contained no app lines at all and
-521 dropped records. Cycloptics now writes its own log file, including the native
-llama.cpp output, and Settings has a Save diagnostic log button.
-
-When a page yields no text, the app now says so instead of showing an empty
-document: how many regions failed, the first reason, and where to find the log.

@@ -17,8 +17,15 @@ The keystore is **never committed**. It exists in two places:
 | `CYCLOPTICS_KEY_ALIAS` | `cycloptics` |
 | `CYCLOPTICS_KEY_PASSWORD` | key password (identical to the store password: PKCS12 requires it) |
 
-Key parameters: RSA 4096, SHA382withRSA self-signed certificate, 10950 days
-(30 years), `CN=Cycloptics, OU=Mobile, O=Cycloptics, C=DE`.
+Key parameters: RSA 4096, **SHA384withRSA** self-signed certificate, 10950 days
+(30 years, valid to 2056-11-22), subject
+`CN=Cycloptics, OU=Mobile, O=Cycloptics, L=Unknown, ST=Unknown, C=DE`.
+
+Both variants use this one key, so `debug` and `release` are interchangeable on a
+tester's device. `versionName` and `versionCode` are independent: the version
+string can be reset (it is `1.0.0`) while `versionCode` keeps increasing, which is
+what Android and F-Droid actually compare when deciding whether an APK is an
+upgrade.
 
 ## Regenerating or rotating
 

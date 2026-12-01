@@ -1221,3 +1221,49 @@ Apache-2.0 and pulls Gson 2.14.0 (Apache-2.0), now listed. ONNX Runtime's reposi
 has no `LICENSE` file at the expected paths, so its entry links to the MIT text
 declared in its own POM. Each licence is a `LocalUriHandler` link; opening one hands
 off to the browser and needs no permission of ours.
+
+## 21. Shipping state at 1.0.0
+
+The version string was reset to **1.0.0** and the earlier `v1.0.0`–`v1.0.4` tags
+and GitHub releases were deleted, so 1.0.0 is the first published release. The
+`versionCode` was **not** reset: it continues at **18**. Android and F-Droid
+compare `versionCode`, not `versionName`, so resetting it would have made the new
+APK a downgrade that refuses to install over an existing build. The two numbers
+are independent and this is the intended combination.
+
+### What actually works
+
+| Path | State |
+| --- | --- |
+| PP-DocLayoutV3 on ONNX Runtime | works; ~2.2 s per page on a Pixel 9 |
+| PaddleOCR-VL via LiteRT-LM, fp16 → GPU | **works, recommended**; GPU init ~8.2 s, 7/7 regions in ~60 s |
+| PaddleOCR-VL via LiteRT-LM, int8 → CPU | works; smaller download, less RAM |
+| PaddleOCR-VL via llama.cpp / GGUF | **open defect** — encoder stalls, regions hit the 60 s deadline with 0 chars |
+
+The ggml self-test measures ~31.58 GFLOP/s on the same device, so the GGUF stall
+is not the GEMM kernels. The loss is somewhere else in the mtmd encoder pipeline
+and has not been found. The path is kept selectable and documented rather than
+removed, and the README and `docs/MODELS.md` both say plainly that it is not the
+recommended route today.
+
+### Documentation reconciled with the code
+
+`README.md` and `docs/MODELS.md` had drifted into describing a GGUF-only app: a
+two-stage diagram with no LiteRT-LM branch, "three model files", and a 1.31 GB
+balanced profile presented as the default. Both now lead with the LiteRT-LM
+bundle, give the real per-profile totals (fp16 ≈1.52 GB, int8 ≈1.17 GB, GGUF
+≈1.31 GB including the 130 MB layout model), and describe the layout editor that
+actually shipped.
+
+Two facts were corrected against the source rather than repeated from prose:
+
+* the int8/fp16 switch reads the **decoder section size inside the `.litertlm`
+  header** (`LiteRtLmHeader`, threshold 550 MB, midway between the measured ~375 MB
+  int8 and ~726 MB fp16 sections) — not the size of the file on disk;
+* the signing certificate is **SHA384withRSA**, not the "SHA382withRSA" that
+  `docs/SIGNING.md` claimed, and its subject carries `L=Unknown, ST=Unknown`.
+  Verified with `keytool -list -v` against the actual keystore.
+
+`metadata/en-US/full_description.txt` was updated for the same reasons, and the
+changelogs for the withdrawn preview builds were removed, leaving only the one
+for the shipping `versionCode`.

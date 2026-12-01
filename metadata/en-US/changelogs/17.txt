@@ -1,6 +1,0 @@
-Tap a region row to zoom the preview and bring its top to the top of the screen.
-Dragging a row or a page tab now stays dragged until you lift your finger.
-Captions drawn inside a rectangle are part of its tap target.
-Inline maths written as $...$ renders in the preview.
-The About screen shows the real runtime versions, with clickable licence links.
-Clearer wording for the model-memory setting; two redundant notes removed.

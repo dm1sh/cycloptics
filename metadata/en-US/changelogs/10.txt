@@ -1,9 +1,0 @@
-Add a throughput self-test to locate the slowdown.
-
-Compiling the native code at -O2 did not make recognition faster on the test
-device, so the cause is still open. Settings now has a self-test that multiplies
-the vision encoder's exact matrix shape with no model loaded and reports GFLOP/s
-for fp16 and fp32, at one thread and several, and against ggml's reference path.
-It also logs CPU frequencies and the memory-tagging mode.
-
-That separates a slow device from a slow pipeline in one twenty-second run.

@@ -1,8 +1,0 @@
-Fix worker-thread scheduling, and measure where the encoder time goes.
-
-* Recognition threads now explicitly join Android's foreground scheduling group
-  before the native worker pool is created. Background-priority threads are
-  confined to the little cores, which matches the ~1 GFLOP/s measured on device.
-* The log now reports each worker thread's CPU time, core, priority and cpuset,
-  plus an effective-parallelism figure for every encode, so a slow device can be
-  diagnosed from one run.

@@ -8,7 +8,7 @@ for anyone reproducing the build.
 | Requirement | Status |
 | --- | --- |
 | Free licence | GPL-3.0-or-later (`LICENSE`) |
-| Builds from source with a FLOSS toolchain | Gradle 8.14.3, AGP 8.13.2, Kotlin 2.2.21, NDK r28, CMake 3.22.1 |
+| Builds from source with a FLOSS toolchain | Gradle 8.14.3, AGP 8.13.2, Kotlin 2.4.0, NDK r28, CMake 3.22.1 |
 | No committed binaries | Enforced by `scripts/verify_foss.py` in CI |
 | Native code from source | llama.cpp and DjVuLibre are pinned git submodules |
 | Trusted repositories only | `google()`, `mavenCentral()`, `gradlePluginPortal()` |

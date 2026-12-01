@@ -1,7 +1,0 @@
-Fixed model loading: files granted through the Storage Access Framework are now prepared as local working copies, so ONNX Runtime and llama.cpp can open them. This was the "system error number 13" failure.
-
-Removed the blank band above the app bar.
-
-New icon: a friendly one-eyed reader, flat colours, fitted to the Android adaptive-icon safe zone so it is no longer cropped.
-
-The Models screen now links straight to the three model files.

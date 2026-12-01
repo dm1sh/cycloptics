@@ -1,5 +1,0 @@
-Fixed recognition: the image prompt was passed to llama.cpp with a zero length, so the model saw no image marker and every page failed with "Tokenisation failed (code 2)".
-
-The cyclops now wears single-lens glasses, and his expression is calmer.
-
-Tag builds now produce only the release APK; the debug APK is built once when the commit lands on main.
