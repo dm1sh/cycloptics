@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,6 +93,11 @@ import kotlin.math.roundToInt
 private class DragState {
     var activeKey by mutableStateOf<String?>(null)
     var delta by mutableFloatStateOf(0f)
+    /** Accumulated travel, kept here so a reorder cannot reset it mid-gesture. */
+    var accum by mutableFloatStateOf(0f)
+
+    fun begin(key: String) { activeKey = key; delta = 0f; accum = 0f }
+    fun end() { activeKey = null; delta = 0f; accum = 0f }
 }
 
 /** Zoom of the preview, hoisted so a row tap can drive it as well as a pinch. */
@@ -146,20 +152,21 @@ fun LayoutTab(
     val page = pages.getOrNull(selIdx)
     val zoom = remember(page?.pageIndex) { ZoomState() }
 
-    // Content offset of the preview inside the scrolling column, so a row tap can
-    // bring it into view. Root positions differ by the current scroll, so adding
-    // scrollState.value recovers the stable content offset.
-    var containerY by remember { mutableFloatStateOf(0f) }
+    // Both measurements are taken INSIDE the scrolled content. A modifier placed
+    // after verticalScroll is part of the content and moves with it, so the old
+    // "imageY - containerY + scrollState.value" counted the scroll twice and
+    // overshot down the list. Two positions from inside the content differ by a
+    // scroll-independent amount, which is exactly the offset animateScrollTo wants.
+    var contentY by remember { mutableFloatStateOf(0f) }
     var imageY by remember { mutableFloatStateOf(0f) }
 
-    Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .onGloballyPositioned { containerY = it.positionInRoot().y }
+    Column(modifier.fillMaxSize().verticalScroll(scrollState)) {
+      Column(
+        Modifier
+            .onGloballyPositioned { contentY = it.positionInRoot().y }
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+      ) content@{
         if (pages.isEmpty() && state.layoutPending.isEmpty()) {
             Text(
                 if (state.running) "Analysing layout…"
@@ -167,7 +174,7 @@ fun LayoutTab(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            return@Column
+            return@content
         }
 
         PageTabs(
@@ -187,7 +194,7 @@ fun LayoutTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            return@Column
+            return@content
         }
 
         val selected = page.candidates.count { state.enabledRegions[it.id] ?: it.enabled }
@@ -222,7 +229,14 @@ fun LayoutTab(
             ) { Text("≥ thr") }
         }
 
+        // key(id) is what makes a drag survive a reorder. Without it the rows are
+        // composed by position, so after one step the composable in this slot is a
+        // different candidate: pointerInput's key changes, the running gesture
+        // detector is cancelled and the touch falls through to the parent scroll.
+        // Keying by identity moves the composition — and its pointerInput
+        // coroutine — with the item, so the drag continues until the finger lifts.
         page.candidates.forEachIndexed { i, c ->
+          key(c.id) {
             CandidateRow(
                 state = state,
                 candidate = c,
@@ -231,6 +245,8 @@ fun LayoutTab(
                 stepPx = rowStepPx,
                 drag = rowDrag,
                 onToggle = { onToggle(c.id) },
+                // i is the row's slot in the CURRENT order; key(c.id) below keeps
+                // this lambda attached to the same candidate as it moves.
                 onStep = { dir -> onMoveRegion(page.pageIndex, i, i + dir) },
                 onRemove = { onRemoveRegion(page.pageIndex, c.id) },
                 onLongPress = { typeDialogFor = c.id },
@@ -244,12 +260,17 @@ fun LayoutTab(
                         zoom.scale = f[0]
                         zoom.offset = zoom.clamp(Offset(f[1], f[2]), f[0])
                     }
-                    val target = (imageY - containerY + scrollState.value).roundToInt()
+                    // Both positions are inside the scrolled content, so their
+                    // difference is the preview's offset from the top of the
+                    // content — exactly what brings its top to the viewport top.
+                    val target = (imageY - contentY).roundToInt()
                     scope.launch { scrollState.animateScrollTo(target.coerceAtLeast(0)) }
                 },
             )
+          }
         }
         Spacer(Modifier.height(40.dp))
+      }
     }
 
     // Retyping is a layout edit like any other, so it goes through the same
@@ -292,10 +313,10 @@ private fun PageTabs(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         state.layoutPages.forEachIndexed { index, p ->
-            val key = "tab-${p.pageIndex}"
-            val dragging = drag.activeKey == key
+          key(p.pageIndex) {
+            val handleKey = "tab-${p.pageIndex}"
+            val dragging = drag.activeKey == handleKey
             val currentStep by rememberUpdatedState({ dir: Int -> onMovePage(index, index + dir) })
-            var accum by remember { mutableFloatStateOf(0f) }
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = if (index == selIdx) MaterialTheme.colorScheme.secondaryContainer
@@ -317,25 +338,23 @@ private fun PageTabs(
                             .pointerInput(p.pageIndex, stepPx) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
-                                        accum = 0f
-                                        drag.activeKey = key
-                                        drag.delta = 0f
+                                        drag.begin(handleKey)
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
-                                    onDragEnd = { drag.activeKey = null; drag.delta = 0f },
-                                    onDragCancel = { drag.activeKey = null; drag.delta = 0f },
+                                    onDragEnd = { drag.end() },
+                                    onDragCancel = { drag.end() },
                                     onDrag = { change, amount ->
                                         change.consume()
-                                        accum += amount.x
-                                        while (accum >= stepPx) {
+                                        drag.accum += amount.x
+                                        while (drag.accum >= stepPx) {
                                             currentStep(1)
-                                            accum -= stepPx
+                                            drag.accum -= stepPx
                                         }
-                                        while (accum <= -stepPx) {
+                                        while (drag.accum <= -stepPx) {
                                             currentStep(-1)
-                                            accum += stepPx
+                                            drag.accum += stepPx
                                         }
-                                        drag.delta = accum
+                                        drag.delta = drag.accum
                                     },
                                 )
                             },
@@ -352,6 +371,7 @@ private fun PageTabs(
                     }
                 }
             }
+          }
         }
         // Pending pages are visible from the start, so the document's full extent
         // is known before analysis reaches them.
@@ -452,19 +472,13 @@ private fun ZoomableLayout(
 
     fun hitAt(tap: Offset): Int? {
         if (zoom.view.width <= 0 || page.width <= 0) return null
-        val f = minOf(
-            zoom.view.width.toFloat() / page.width,
-            zoom.view.height.toFloat() / page.height.coerceAtLeast(1),
-        )
-        if (f <= 0f) return null
         val pt = LayoutHitTest.imagePoint(
             tapX = tap.x, tapY = tap.y,
             viewW = zoom.view.width.toFloat(), viewH = zoom.view.height.toFloat(),
             scale = zoom.scale, translationX = zoom.offset.x, translationY = zoom.offset.y,
             pageW = page.width, pageH = page.height,
         ) ?: return null
-        val band = (textSize / zoom.scale) * 1.45f / f
-        return LayoutHitTest.hit(page.candidates, pt[0], pt[1], band)
+        return LayoutHitTest.hit(page.candidates, pt[0], pt[1])
     }
 
     val currentTap by rememberUpdatedState({ t: Offset -> hitAt(t)?.let(onToggle) })
@@ -592,10 +606,9 @@ private fun CandidateRow(
     val failed = candidate.id in state.failedRegions
     val below = candidate.score < threshold
     val snippet = state.regionSnippets[candidate.id]
-    val key = "region-${candidate.id}"
-    val dragging = drag.activeKey == key
+    val handleKey = "region-${candidate.id}"
+    val dragging = drag.activeKey == handleKey
     val currentStep by rememberUpdatedState(onStep)
-    var accum by remember { mutableFloatStateOf(0f) }
 
     Card(
         Modifier
@@ -628,25 +641,23 @@ private fun CandidateRow(
                     .pointerInput(candidate.id, stepPx) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
-                                accum = 0f
-                                drag.activeKey = key
-                                drag.delta = 0f
+                                drag.begin(handleKey)
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             },
-                            onDragEnd = { drag.activeKey = null; drag.delta = 0f },
-                            onDragCancel = { drag.activeKey = null; drag.delta = 0f },
+                            onDragEnd = { drag.end() },
+                            onDragCancel = { drag.end() },
                             onDrag = { change, amount ->
                                 change.consume()
-                                accum += amount.y
-                                while (accum >= stepPx) {
+                                drag.accum += amount.y
+                                while (drag.accum >= stepPx) {
                                     currentStep(1)
-                                    accum -= stepPx
+                                    drag.accum -= stepPx
                                 }
-                                while (accum <= -stepPx) {
+                                while (drag.accum <= -stepPx) {
                                     currentStep(-1)
-                                    accum += stepPx
+                                    drag.accum += stepPx
                                 }
-                                drag.delta = accum
+                                drag.delta = drag.accum
                             },
                         )
                     },

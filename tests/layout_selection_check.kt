@@ -1,4 +1,5 @@
 import kotlin.math.abs
+import org.cycloptics.app.markdown.InlineMath
 import org.cycloptics.app.engine.LayoutBox
 import org.cycloptics.app.engine.LayoutCandidate
 import org.cycloptics.app.engine.LayoutPage
@@ -158,18 +159,19 @@ fun main() {
     val small = LayoutCandidate(2, "title", 0.4f, LayoutBox(40f, 40f, 60f, 60f), 1, true)
     val cands = listOf(big, small)
     check("  a tap inside the small box picks the small one",
-        LayoutHitTest.hit(cands, 50f, 50f, 10f) == 2)
+        LayoutHitTest.hit(cands, 50f, 50f) == 2)
     check("  a tap outside it picks the enclosing box",
-        LayoutHitTest.hit(cands, 10f, 80f, 10f) == 1)
-    check("  the small box's caption strip is not its click target",
-        LayoutHitTest.hit(cands, 50f, 42f, 10f) == 1)
-    check("  a tap on the big caption hits nothing",
-        LayoutHitTest.hit(cands, 10f, 3f, 10f) == null)
+        LayoutHitTest.hit(cands, 10f, 80f) == 1)
+    // The caption sits inside the box, so tapping it selects that box.
+    check("  a tap on the small box's caption selects it",
+        LayoutHitTest.hit(cands, 50f, 42f) == 2)
+    check("  a tap on the big box's caption selects it",
+        LayoutHitTest.hit(cands, 10f, 3f) == 1)
     check("  a tap outside every box hits nothing",
-        LayoutHitTest.hit(cands, 200f, 200f, 10f) == null)
+        LayoutHitTest.hit(cands, 200f, 200f) == null)
     val short = LayoutCandidate(3, "text", 0.9f, LayoutBox(0f, 0f, 100f, 8f), 0, true)
-    check("  a short box stays tappable below its caption",
-        LayoutHitTest.hit(listOf(short), 50f, 6f, 20f) == 3)
+    check("  a short box is tappable anywhere inside it",
+        LayoutHitTest.hit(listOf(short), 50f, 6f) == 3)
 
     // ---- zoom coordinate inversion ----
     println("\nzoom coordinate inversion:")
@@ -302,6 +304,36 @@ fun main() {
     check("  short text is untouched", MarkdownAssembly.snippet("hello", max = 10) == "hello")
     check("  empty yields empty", MarkdownAssembly.snippet("   ") == "")
     check("  markup-only yields empty", MarkdownAssembly.snippet("\$\$\$\$") == "")
+
+    // ---- single-dollar inline maths ----
+    println("\ninline maths:")
+    fun conv(s: String) = InlineMath.toMarkwon(s)
+    check("  a symbol becomes Markwon inline maths", conv("value \$x\$ here") == "value \$\$x\$\$ here", conv("value \$x\$ here"))
+    check("  a command is recognised", conv("\$\\alpha\$") == "\$\$\\alpha\$\$")
+    check("  a superscript is recognised", conv("\$E=mc^2\$") == "\$\$E=mc^2\$\$")
+    check("  a subscript is recognised", conv("\$a_1\$") == "\$\$a_1\$\$")
+    check("  a spaced relation is recognised", conv("\$a + b\$") == "\$\$a + b\$\$")
+    check("  two spans on one line both convert",
+        conv("\$x\$ and \$y\$") == "\$\$x\$\$ and \$\$y\$\$")
+    // Money must survive: this is the reason the rewrite is conservative.
+    check("  a price pair is left alone", conv("costs \$5 and \$10") == "costs \$5 and \$10", conv("costs \$5 and \$10"))
+    check("  a bare amount is left alone", conv("paid \$5\$") == "paid \$5\$")
+    check("  prose between dollars is left alone",
+        conv("\$some long prose sentence here\$") == "\$some long prose sentence here\$")
+    check("  an existing block is untouched",
+        conv("\$\$\\n\\frac{a}{b}\\n\$\$") == "\$\$\\n\\frac{a}{b}\\n\$\$")
+    check("  an existing inline double is untouched", conv("\$\$x\$\$") == "\$\$x\$\$")
+    check("  a dollar in inline code is untouched", conv("`\$x\$`") == "`\$x\$`")
+    check("  a dollar in a fenced block is untouched",
+        conv("```\\n\$x\$\\n```") == "```\\n\$x\$\\n```")
+    check("  an escaped dollar is untouched", conv("\\\$x\\\$") == "\\\$x\\\$")
+    check("  text with no dollars is returned as-is", conv("plain text") == "plain text")
+    // A real newline: inline maths must not swallow a line break, or a stray
+    // dollar in one paragraph would pair with one several lines later.
+    check("  a multiline span is not converted", conv("\$a\nb\$") == "\$a\nb\$")
+    check("  a backslash-n inside one line is still maths", conv("\$a\\nb\$") == "\$\$a\\nb\$\$")
+    check("  looksLikeMath rejects empty", !InlineMath.looksLikeMath("  "))
+    check("  looksLikeMath accepts a backslash command", InlineMath.looksLikeMath("\\frac{1}{2}"))
 
     println(if (fails == 0) "\nall checks passed" else "\n$fails FAILURES")
     if (fails != 0) kotlin.system.exitProcess(1)

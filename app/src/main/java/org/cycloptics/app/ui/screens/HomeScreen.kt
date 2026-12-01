@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -115,7 +114,6 @@ fun HomeScreen(
             )
 
             Spacer(Modifier.height(4.dp))
-            PrivacyNote()
             TextButton(onClick = onAbout, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text("About Cycloptics")
             }
@@ -217,23 +215,3 @@ private fun ActionCard(
     }
 }
 
-@Composable
-private fun PrivacyNote() {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Filled.Shield,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.tertiary,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            "Cycloptics holds no network permission. Models and documents stay on this device.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}

@@ -165,15 +165,6 @@ fun ModelsScreen(
                 onPick = { onPick(ModelSlot.LITERTLM) },
                 onClear = { onClear(ModelSlot.LITERTLM) },
             )
-            Text(
-                "Cycloptics reads the bundle's header and picks the backend from it: the fp16 " +
-                    "build runs on the GPU, the int8 build on the CPU. There is nothing to " +
-                    "choose in Settings, and renaming the file does not confuse it. If the GPU " +
-                    "delegate cannot start, it falls back to CPU and says so.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
             OrDivider()
 
             EngineHeading(

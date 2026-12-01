@@ -40,14 +40,21 @@ USB transfer); the app itself contains no downloader and no URL fetching code.
 | llama.cpp | tag `b12621`, commit `e50c254a22c590c9d2a60db86690d48d42497e2b` | MIT | submodule → CMake `externalNativeBuild` |
 | DjVuLibre | tag `release.3.5.30`, commit `03e6abd7295c74f795ed70a7118294b25351e0f4` | GPL-2.0-or-later | submodule → CMake, hand-written `config.h`, no external codecs |
 | ONNX Runtime | 1.32.0 | MIT | Maven Central AAR (see below) |
-| AndroidX / Compose | BOM 2026.11.01 | Apache-2.0 | Google Maven |
-| Kotlin, coroutines | 2.2.21 / 1.10.2 | Apache-2.0 | Maven Central |
-| Markwon (+ tables, tasklist, strikethrough, latex) | 4.6.2 | Apache-2.0 | Maven Central |
-| JLaTeXMath-Android | 0.2.0 | GPL-2.0-or-later | Maven Central (transitive) |
+| LiteRT-LM | 0.19.1 | Apache-2.0 | Google Maven AAR |
+| Gson | 2.14.0 | Apache-2.0 | Maven Central (transitive via LiteRT-LM) |
+| AndroidX / Compose | BOM 2026.06.01 | Apache-2.0 | Google Maven |
+| Kotlin, coroutines | 2.4.0 / 1.11.0 | Apache-2.0 | Maven Central |
+| Markwon (+ tables, tasklist, strikethrough, latex, inline-parser) | 4.6.2 | Apache-2.0 | Maven Central |
+| JLaTeXMath-Android | 0.2.0 | GPL-2.0-or-later **with linking exception** | Maven Central (transitive) |
 | Gradle wrapper | 8.14.3 | Apache-2.0 | SHA-256 verified against Gradle's published checksum |
 
 `libdjvu` is GPL-2.0-**or-later**, which is why the app is GPL-3.0-or-later rather
-than Apache-2.0. JLaTeXMath is also GPL-2.0+, so the combination is consistent.
+than Apache-2.0. JLaTeXMath is GPL-2.0+ **with a linking exception** (verified in
+its `LICENSE`), so it does not by itself impose the GPL; DjVuLibre does.
+
+The About screen renders this same list with each licence as a link, and takes
+every version from `BuildConfig`, which is generated from the version catalog, so
+the screen cannot drift from what was linked in.
 
 ## The ONNX Runtime question
 

@@ -23,11 +23,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.noties.markwon.Markwon
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tasklist.TaskListPlugin
 import org.cycloptics.app.markdown.DocumentImages
+import org.cycloptics.app.markdown.InlineMath
 
 /**
  * Renders Markdown with tables, task lists, strike-through and LaTeX.
@@ -47,19 +49,26 @@ fun MarkdownView(
     val linkColor = MaterialTheme.colorScheme.primary
     val textSizePx = with(LocalDensity.current) { 16.sp.toPx() }
 
-    val markwon = remember(context, textColor, linkColor, textSizePx) {
+    val (markwon, latexEnabled) = remember(context, textColor, linkColor, textSizePx) {
         val builder = Markwon.builder(context)
             .usePlugin(TablePlugin.create(context))
             .usePlugin(StrikethroughPlugin.create())
             .usePlugin(TaskListPlugin.create(context))
+            // Inline LaTeX nodes are parsed by this plugin, not by core Markwon;
+            // JLatexMathPlugin requires it. See InlineMath for the $ -> $$ rewrite.
+            .usePlugin(MarkwonInlineParserPlugin.create())
         // LaTeX is optional at runtime: a malformed formula must never take the
         // whole document view down with it.
-        runCatching {
+        val latex = runCatching {
             builder.usePlugin(
-                JLatexMathPlugin.create(textSizePx),
+                JLatexMathPlugin.create(textSizePx) { b ->
+                    b.inlinesEnabled(true)
+                    // Otherwise formulas render black regardless of the theme.
+                    b.theme().textColor(textColor.toArgb())
+                },
             )
-        }
-        builder.build()
+        }.isSuccess
+        builder.build() to latex
     }
 
     val blocks = remember(markdown) { splitBlocks(markdown) }
@@ -110,7 +119,10 @@ fun MarkdownView(
                         },
                         update = { view ->
                             view.setTextColor(textColor.toArgb())
-                            markwon.setMarkdown(view, block.body)
+                            // Only rewrite when the renderer can actually draw it,
+                            // or a failed plugin would leave literal $$ on screen.
+                            val body = if (latexEnabled) InlineMath.toMarkwon(block.body) else block.body
+                            markwon.setMarkdown(view, body)
                         },
                     )
                 }

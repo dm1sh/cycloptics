@@ -1123,3 +1123,101 @@ headings lose their hashes, and an image region simply says "figure".
 
 83 host assertions, up from 58. Compose still cannot be compiled here; CI compiles
 it and the gesture feel needs a device.
+
+## 20. Gesture continuity, scroll framing, and single-dollar LaTeX
+
+### 20.1 A drag that dies after one swap
+
+The symptom was precise: a row (or page tab) dragged correctly until it moved one
+slot, then the gesture became a screen scroll. The cause was **positional
+composition**, not the gesture detector.
+
+`forEachIndexed { i, c -> CandidateRow(...) }` gives each composable an identity
+derived from its *slot*. Committing a reorder puts a different candidate in that
+slot, so `pointerInput(candidate.id, …)` sees its key change. Per
+[Understand gestures](https://developer.android.com/develop/ui/compose/pointer-input/understand-gestures),
+changing a `pointerInput` key **cancels and restarts** the handler — the in-flight
+`detectDragGesturesAfterLongPress` coroutine is cancelled, nothing consumes the
+remaining moves, and the ancestor `verticalScroll` claims them.
+
+The fix is `key(c.id) { CandidateRow(...) }` (and `key(p.pageIndex)` for tabs). The
+composition, its `remember`ed state and its running `pointerInput` coroutine now
+travel with the item, so the detector is never restarted mid-gesture and the drag
+lasts until the finger lifts. Two supporting changes:
+
+* the travel accumulator moved from a per-composable `remember` into `DragState`,
+  so even a hypothetical recomposition cannot zero it mid-drag;
+* `onStep` / `currentStep` still close over the *current* index via
+  `rememberUpdatedState`, which is correct precisely because `key` keeps that
+  lambda bound to the same candidate as its slot changes.
+
+`detectDragGesturesAfterLongPress` remains the right detector: it waits for a long
+press before consuming position changes, so ordinary scrolling is untouched.
+
+### 20.2 Why the row tap scrolled the wrong way
+
+`Modifier.verticalScroll(...)` is a layout modifier that offsets its content. A
+modifier placed **after** it in the chain is inside the scrolled content and moves
+with it. The old code was
+
+```kotlin
+Column(Modifier.fillMaxSize().verticalScroll(scrollState).onGloballyPositioned { containerY = … })
+…
+scrollState.animateScrollTo((imageY - containerY + scrollState.value).roundToInt())
+```
+
+`containerY` was therefore already a *content* coordinate, `imageY - containerY`
+was already the content offset, and adding `scrollState.value` counted the scroll
+a second time — overshooting downwards into the list, exactly as reported.
+
+Both measurements are now taken inside the content (an inner `Column` carries
+`contentY`, the preview `Box` carries `imageY`). Their difference is
+scroll-independent and is precisely what `animateScrollTo` expects, so the top of
+the image preview lands at the top of the viewport, already zoomed by `frameBox`.
+
+### 20.3 Captions inside the rectangle are click targets
+
+`LayoutHitTest.hit` used to subtract a caption band from every box. That was right
+when captions were drawn outside; they are now drawn inside, so the band is part
+of the region the user sees and taps. The parameter is gone. A caption that spills
+outside a very short box lies outside the box bounds and is consequently not a
+hit, so the "outside is not a target" rule still holds without special-casing.
+Smallest-area-wins is unchanged, so nested boxes stay reachable.
+
+### 20.4 Single-dollar inline LaTeX
+
+Verified against the 4.6.2 sources rather than assumed. `JLatexMathInlineProcessor`
+matches
+
+```java
+Pattern.compile("(\\${2})([\\s\\S]+?)\\1")
+```
+
+so Markwon's **inline** delimiter is `$$…$$`, not `$…$`, and inline nodes are off
+unless `MarkwonInlineParserPlugin` is registered (`io.noties.markwon:inline-parser`,
+package `io.noties.markwon.inlineparser`) and `inlinesEnabled(true)` is set.
+PaddleOCR-VL emits `$…$` for `inline_formula`, so `markdown/InlineMath.kt` rewrites
+single to double dollars before rendering.
+
+The rewrite is conservative because a document may legitimately say "costs $5 and
+$10". A span converts only if it carries a LaTeX command, `^`, `_`, `{` or `}`, or
+else is short, contains a letter, and is either space-free or contains an operator.
+Pure numbers never convert. Fenced code, inline code, existing `$$…$$` and `\$` are
+shielded behind placeholders first, so none of them is touched, and a span may not
+cross a newline. The rewrite is applied only when the LaTeX plugin actually
+initialised, so a plugin failure cannot leave literal `$$` on screen.
+
+### 20.5 About screen facts
+
+Every version on the About screen now comes from a `buildConfigField` generated
+from the version catalog, so the screen cannot drift from what was linked in. This
+also fixed real drift in `docs/FDROID.md`, which still claimed Kotlin 2.2.21 and
+Compose BOM 2026.11.01 while Gradle pinned 2.4.0 and 2026.06.01.
+
+Licences were checked at their sources. JLaTeXMath-Android is GPL-2.0-or-later
+**with an explicit linking exception**, so it does not by itself impose the GPL —
+DjVuLibre does, which is why the app is GPL-3.0-or-later. LiteRT-LM 0.19.1 is
+Apache-2.0 and pulls Gson 2.14.0 (Apache-2.0), now listed. ONNX Runtime's repository
+has no `LICENSE` file at the expected paths, so its entry links to the MIT text
+declared in its own POM. Each licence is a `LocalUriHandler` link; opening one hands
+off to the browser and needs no permission of ours.

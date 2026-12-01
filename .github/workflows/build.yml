@@ -77,6 +77,7 @@ jobs:
           java -jar /tmp/otsl.jar
           "$KC" \
             app/src/main/java/org/cycloptics/app/engine/LayoutSelection.kt \
+            app/src/main/java/org/cycloptics/app/markdown/InlineMath.kt \
             tests/layout_selection_check.kt -include-runtime -d /tmp/layout.jar
           java -jar /tmp/layout.jar
 

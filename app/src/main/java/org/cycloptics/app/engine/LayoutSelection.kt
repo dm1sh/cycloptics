@@ -181,17 +181,6 @@ object LayoutHitTest {
     }
 
     /**
-     * The region a tap belongs to, or null.
-     *
-     * Two rules matter. The caption strip at the top of a box is **not** a click
-     * target — it is a label, and tapping it to toggle was a mis-hit. And when
-     * boxes overlap, the smallest one wins, so a small rectangle sitting inside a
-     * large one stays reachable.
-     *
-     * [captionBand] is the caption height in source-image pixels. It is capped at
-     * half the box height so a short box does not become entirely unclickable.
-     */
-    /**
      * Zoom and pan that frames one box, for "tap a row to see its region".
      *
      * Returns [scale, translationX, translationY] for the same centre-pivoted
@@ -230,19 +219,24 @@ object LayoutHitTest {
         return floatArrayOf(scale, tx, ty)
     }
 
-    fun hit(
-        candidates: List<LayoutCandidate>,
-        x: Float,
-        y: Float,
-        captionBand: Float,
-    ): Int? {
+    /**
+     * The region a tap belongs to, or null.
+     *
+     * The caption is drawn *inside* the box, so it is part of the click target —
+     * a label the user can see over a rectangle is the obvious thing to tap. Where
+     * a caption spills outside (a very short box, or a label wider than its box),
+     * that part lies outside the box bounds and is therefore not a hit anyway, so
+     * no special exclusion is needed in either case.
+     *
+     * When boxes overlap the smallest one wins, so a small rectangle sitting
+     * inside a large one stays reachable.
+     */
+    fun hit(candidates: List<LayoutCandidate>, x: Float, y: Float): Int? {
         var best: LayoutCandidate? = null
         var bestArea = Float.MAX_VALUE
         for (c in candidates) {
             val b = c.box
             if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue
-            val band = minOf(captionBand, b.height * 0.5f)
-            if (band > 0f && y < b.top + band) continue
             val area = b.width * b.height
             if (area < bestArea) {
                 bestArea = area

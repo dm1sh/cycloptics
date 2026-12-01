@@ -110,7 +110,7 @@ fun SettingsScreen(
 
             SwitchRow(
                 label = "Keep models in memory",
-                help = "Faster for the next document, but holds roughly a gigabyte of RAM.",
+                help = "Faster for the next document, but keeps the models resident: up to about 2 GB with the fp16 GPU bundle, roughly 1.2 GB with int8 or the GGUF pair.",
                 checked = settings.keepModelLoaded,
             ) { v -> onChange { it.copy(keepModelLoaded = v) } }
 

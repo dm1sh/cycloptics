@@ -63,13 +63,18 @@ android {
         applicationId = "org.cycloptics.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.4.0"
+        versionCode = 17
+        versionName = "1.4.1"
 
         ndk { abiFilters += abiList }
 
         buildConfigField("String", "LLAMA_CPP_PIN", "\"b12621\"")
         buildConfigField("String", "DJVULIBRE_PIN", "\"3.5.30\"")
+        buildConfigField("String", "ONNX_VERSION", "\"${libs.versions.onnxruntime.get()}\"")
+        buildConfigField("String", "LITERTLM_VERSION", "\"${libs.versions.litertlm.get()}\"")
+        buildConfigField("String", "MARKWON_VERSION", "\"${libs.versions.markwon.get()}\"")
+        buildConfigField("String", "KOTLIN_VERSION", "\"${libs.versions.kotlin.get()}\"")
+        buildConfigField("String", "COMPOSE_BOM", "\"${libs.versions.composeBom.get()}\"")
 
         externalNativeBuild {
             cmake {
@@ -186,6 +191,7 @@ dependencies {
     implementation(libs.markwon.ext.strikethrough)
     implementation(libs.markwon.ext.tasklist)
     implementation(libs.markwon.ext.latex)
+    implementation(libs.markwon.inline.parser)
 
     testImplementation(libs.junit)
 }
