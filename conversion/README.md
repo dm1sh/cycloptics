@@ -177,10 +177,10 @@ python conversion/make_preprocess_fixtures.py --out tests/fixtures/layout_prepro
 ```
 
 The decode fixtures are reduced to the queries that can pass a tested threshold
-(103 KB instead of 3.3 MB); the generator asserts the reduction does not change
+(610 KB instead of 3.3 MB); the generator asserts the reduction does not change
 the result. The preprocessing fixtures hold Pillow's exact float-bicubic output.
 
-Both are checked by `tests/layout_v4_check.kt` (736 checks) and
+Both are checked by `tests/layout_v4_check.kt` (1241 checks) and
 `tests/layout_preprocess_check.kt` (16 checks) in CI.
 
 `layout_jvm_e2e.kt` is a development tool, not a CI test: it runs the real ONNX

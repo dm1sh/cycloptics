@@ -22,9 +22,12 @@ import org.cycloptics.app.engine.LayoutModelKind
  */
 fun main(args: Array<String>) {
     if (args.size < 3) {
-        println("usage: <model.onnx> <images-dir> <reference-json-dir>")
+        println("usage: <model.onnx> <images-dir> <reference-json-dir> [threshold]")
         exitProcess(2)
     }
+    // The app decodes at LayoutRules.DETECTION_FLOOR (0.05) and filters later,
+    // so that is the operating point that matters, not the 0.5 default.
+    val threshold = if (args.size > 3) args[3].toFloat() else 0.5f
     val analyzer = LayoutAnalyzer.create(args[0], 1, false)
     val images = File(args[1])
     val refs = File(args[2])
@@ -40,7 +43,7 @@ fun main(args: Array<String>) {
         val bmp = Bitmap(bi.width, bi.height, px)
 
         val t0 = System.currentTimeMillis()
-        val regions = analyzer.analyze(bmp, 0.5f)
+        val regions = analyzer.analyze(bmp, threshold)
         val ms = System.currentTimeMillis() - t0
 
         // Minimal JSON reading without a dependency: pull the region records.
@@ -53,7 +56,7 @@ fun main(args: Array<String>) {
         }.toList()
 
         checked++
-        println("${img.name}: kind=${analyzer.kind} ${regions.size} regions in ${ms}ms " +
+        println("${img.name} @$threshold: kind=${analyzer.kind} ${regions.size} regions in ${ms}ms " +
             "stats=${analyzer.lastStats}")
         if (analyzer.kind != LayoutModelKind.V4) {
             println("  FAIL: expected V4 detection")

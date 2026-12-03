@@ -181,8 +181,8 @@ kotlinc app/src/main/java/org/cycloptics/app/engine/LayoutSelection.kt \
 java -jar /tmp/v4.jar tests/fixtures/layout_v4
 ```
 
-CI runs **881 assertions** this way (102 selection/maths + 27 OTSL table +
-736 V4 decode + 16 preprocessing) before it builds anything.
+CI runs **1386 assertions** this way (102 selection/maths + 27 OTSL table +
+1241 V4 decode + 16 preprocessing) before it builds anything.
 
 ## Converting the model
 
