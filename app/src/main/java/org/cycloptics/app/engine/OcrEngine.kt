@@ -196,9 +196,16 @@ class OcrEngine(
                 ),
             )
         }
+        // Which generation ran, and for V4 what the decode did. A page that
+        // comes back with fewer regions than expected is usually NMS or the
+        // full-page image policy, and this is the only place that shows it.
+        val v4 = analyzer.lastStats?.let {
+            " ${analyzer.kind}: ${it.aboveThreshold} above floor, ${it.afterNms} after nms, " +
+                "${it.droppedFullPage} full-page dropped,"
+        } ?: " ${analyzer.kind}:"
         DiagLog.i(
             TAG,
-            "layout: ${page.width}x${page.height} -> ${candidates.size} candidates, " +
+            "layout:$v4 ${page.width}x${page.height} -> ${candidates.size} candidates, " +
                 "${candidates.count { it.enabled }} selected in ${System.currentTimeMillis() - t0}ms " +
                 "[${candidates.joinToString { "${it.label}:${"%.2f".format(it.score)}" }}]",
         )

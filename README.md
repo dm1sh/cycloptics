@@ -11,17 +11,18 @@ existing installs upgrade normally; the version string starts fresh at 1.0.0).
 
 ## What runs inside
 
-The full **PaddleOCR-VL 1.6** pipeline, both stages, on device:
+The full **PaddleOCR-VL** pipeline, both stages, on device:
 
 ```
 page bitmap
    │
-   ├─ PP-DocLayoutV3 ─────── ONNX ──► ONNX Runtime (CPU, NNAPI optional)
-   │     25 region classes + reading order, one forward pass
+   ├─ PP-DocLayoutV4 / V3 ── ONNX ──► ONNX Runtime (CPU, NNAPI optional)
+   │     25 region classes, one forward pass. V4 predicts quads and
+   │     decodes reading order from its relation matrices; V3 emits it.
    │
    ├─ crop + task prompt per region
    │
-   └─ PaddleOCR-VL-1.6-0.9B
+   └─ PaddleOCR-VL-1.8 / 1.6-0.9B
          ├─ .litertlm ─► LiteRT-LM   ← preferred, tested working
          │     fp16 bundle → GPU · int8 bundle → CPU
          └─ GGUF ─────► llama.cpp / mtmd (CPU)   ← alternative, see caveat
@@ -112,9 +113,12 @@ analytics, no ads.
 
    | Slot | File | Size |
    | --- | --- | --- |
-   | Layout | [`inference.onnx`](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/blob/main/inference.onnx) | 130 MB |
-   | Recognizer bundle — **fp16, GPU, recommended** | [`PaddleOCR-VL-1.6.litertlm`](https://huggingface.co/litert-community/PaddleOCR-VL-1.6/blob/main/PaddleOCR-VL-1.6.litertlm) | 1.39 GB |
-   | Recognizer bundle — int8, CPU, smaller | [`PaddleOCR-VL-1.6_decoder_int8.litertlm`](https://huggingface.co/litert-community/PaddleOCR-VL-1.6/blob/main/PaddleOCR-VL-1.6_decoder_int8.litertlm) | 1.04 GB |
+   | Layout — **V4, recommended** | [`inference.onnx`](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/blob/main/inference.onnx) | 137 MB |
+   | Layout — V3, also supported | [`inference.onnx`](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/blob/main/inference.onnx) | 130 MB |
+   | Recognizer bundle — **1.8 fp16, GPU, recommended** | [`PaddleOCR-VL-1.8.litertlm`](https://github.com/dm1sh/cycloptics/releases/tag/model-paddleocr-vl-1.8) | 1.39 GB |
+   | Recognizer bundle — 1.8 int8, CPU, experimental | [`PaddleOCR-VL-1.8_decoder_int8.litertlm`](https://github.com/dm1sh/cycloptics/releases/tag/model-paddleocr-vl-1.8) | 1.04 GB |
+   | Recognizer bundle — 1.6 fp16, GPU, upstream | [`PaddleOCR-VL-1.6.litertlm`](https://huggingface.co/litert-community/PaddleOCR-VL-1.6/blob/main/PaddleOCR-VL-1.6.litertlm) | 1.39 GB |
+   | Recognizer bundle — 1.6 int8, CPU, upstream | [`PaddleOCR-VL-1.6_decoder_int8.litertlm`](https://huggingface.co/litert-community/PaddleOCR-VL-1.6/blob/main/PaddleOCR-VL-1.6_decoder_int8.litertlm) | 1.04 GB |
 
    A single `.litertlm` carries decoder, vision tower and tokenizer, so that is
    **two files total**. The GGUF alternative needs three; it is listed in
@@ -167,8 +171,36 @@ kotlinc app/src/main/java/org/cycloptics/app/engine/LayoutSelection.kt \
 java -jar /tmp/layout.jar
 ```
 
-CI runs **129 assertions** this way (102 selection/maths + 27 OTSL table) before
-it builds anything.
+The PP-DocLayoutV4 decode and its preprocessing are checked the same way, against
+fixtures generated from the official ONNX export:
+
+```bash
+kotlinc app/src/main/java/org/cycloptics/app/engine/LayoutSelection.kt \
+        app/src/main/java/org/cycloptics/app/engine/LayoutV4Decode.kt \
+        tests/layout_v4_check.kt -include-runtime -d /tmp/v4.jar
+java -jar /tmp/v4.jar tests/fixtures/layout_v4
+```
+
+CI runs **881 assertions** this way (102 selection/maths + 27 OTSL table +
+736 V4 decode + 16 preprocessing) before it builds anything.
+
+## Converting the model
+
+`.github/workflows/convert-model.yml` converts `PaddlePaddle/PaddleOCR-VL-1.8`
+into a `.litertlm` bundle and publishes it to a GitHub Release. It is
+**manual-dispatch only** — Actions → Convert model → Run workflow — because it is
+a long, heavy job that produces a multi-gigabyte artefact.
+
+The recipe is a reimplementation of
+[john-rocky/hf-to-litertlm](https://github.com/john-rocky/hf-to-litertlm), which
+is how the upstream 1.6 bundle was built. Every stage is gated: the decoder
+rewrite must match the original logits, the vision rewrite must correlate above
+0.999 with no Flex ops, and the finished bundle must actually transcribe a test
+page through `litert-lm run` — a file that merely loads is not a pass.
+
+**[conversion/README.md](conversion/README.md)** documents the five stages, the
+version pins and why each one is load-bearing, and how to test the whole pipeline
+in 1.5 GB of RAM with a tiny random-weight fixture.
 
 ## Continuous integration
 

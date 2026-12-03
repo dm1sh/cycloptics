@@ -1,0 +1,208 @@
+name: Convert model
+
+# Manual only. Converting PaddleOCR-VL is a long, heavy, one-off job that
+# publishes a multi-gigabyte artefact; it must never run on a push.
+on:
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: 'Hugging Face repo to convert'
+        required: true
+        default: 'PaddlePaddle/PaddleOCR-VL-1.8'
+      revision:
+        description: 'Optional commit sha / revision to pin'
+        required: false
+        default: ''
+      image_size:
+        description: 'Static vision grid, multiple of 28 (560 = 400 image tokens)'
+        required: true
+        default: '560'
+      variant:
+        description: 'fp16 is the proven path; int8 is experimental'
+        required: true
+        type: choice
+        options: [fp16, int8]
+        default: fp16
+      cache:
+        description: 'KV cache length in tokens'
+        required: true
+        default: '4096'
+      release_tag:
+        description: 'Release tag to publish (must start with "model-")'
+        required: true
+        default: 'model-paddleocr-vl-1.8'
+      selftest_only:
+        description: 'Only run the tiny plumbing self-test, do not convert'
+        required: true
+        type: boolean
+        default: false
+
+concurrency:
+  group: convert-model-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Everything heavy lives here, never in the checkout.
+  WORK: ${{ github.workspace }}/.model-cache
+  HF_HOME: ${{ github.workspace }}/.model-cache/hf
+  PIP_CACHE_DIR: ${{ github.workspace }}/.model-cache/pip
+
+jobs:
+  convert:
+    name: Convert ${{ inputs.model_id }} (${{ inputs.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write   # to create the release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the release tag cannot trigger an APK build
+        run: |
+          case "${{ inputs.release_tag }}" in
+            model-*) echo "tag ok" ;;
+            *) echo "::error::release_tag must start with 'model-' so it does not match build.yml's 'v*' tag filter"; exit 1 ;;
+          esac
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h .
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install the pinned conversion toolchain
+        run: |
+          python -m pip install --upgrade pip
+          # torch must come from the CPU index, or pip pulls ~1.5 GB of CUDA
+          # wheels that this job has no use for.
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r conversion/requirements.txt
+          python - <<'PY'
+          import torch, transformers, jax, litert_torch, litert_lm_builder
+          print("torch", torch.__version__)
+          print("transformers", transformers.__version__)
+          print("jax", jax.__version__)
+          print("litert_torch", litert_torch.__version__)
+          PY
+
+      - name: Report machine resources
+        run: |
+          # The parity gates load the 0.9B model in fp32; under ~8 GB of RAM the
+          # conversion will be OOM-killed rather than fail cleanly.
+          free -m
+          nproc
+          df -h .
+          python - <<'PY'
+          import os
+          total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2**30
+          print(f"RAM: {total:.1f} GiB")
+          if total < 7:
+              raise SystemExit("::error::need at least 8 GB of RAM for the full conversion")
+          PY
+        if: ${{ !inputs.selftest_only }}
+
+      - name: Plumbing self-test (tiny random model)
+        run: |
+          python conversion/selftest_tiny.py \
+            --model-id "${{ inputs.model_id }}" \
+            --work-dir "$WORK/tiny" \
+            --image-size "${{ inputs.image_size }}"
+
+      - name: Convert
+        if: ${{ !inputs.selftest_only }}
+        run: |
+          python conversion/convert.py \
+            --model-id "${{ inputs.model_id }}" \
+            ${{ inputs.revision && format('--revision {0}', inputs.revision) || '' }} \
+            --work-dir "$WORK/run" \
+            --image-size "${{ inputs.image_size }}" \
+            --cache "${{ inputs.cache }}" \
+            --variant "${{ inputs.variant }}"
+
+      - name: Runtime smoke test (litert-lm run on test images)
+        if: ${{ !inputs.selftest_only }}
+        run: |
+          python conversion/make_test_docs.py "$WORK/docs"
+          python conversion/smoke_test.py \
+            --work-dir "$WORK/run" \
+            --docs "$WORK/docs" \
+            --variant "${{ inputs.variant }}"
+
+      - name: Collect checksums and reports
+        if: ${{ !inputs.selftest_only }}
+        run: |
+          mkdir -p dist
+          cp "$WORK/run/bundle/"*.litertlm dist/
+          for f in "$WORK/run/conversion_report.json" \
+                   "$WORK/run/vision-"*/vision_result.json \
+                   "$WORK/run/smoke_test.json"; do
+            [ -f "$f" ] && cp "$f" dist/ || true
+          done
+          (cd dist && sha256sum *.litertlm > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Upload run artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conversion-logs
+          path: |
+            .model-cache/run/logs/*.log
+            .model-cache/run/conversion_report.json
+            .model-cache/run/vision-*/vision_result.json
+            .model-cache/run/smoke_test.json
+            .model-cache/tiny/sections.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish to GitHub Releases
+        if: ${{ !inputs.selftest_only }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: ${{ inputs.model_id }} — LiteRT-LM (${{ inputs.variant }})
+          draft: false
+          prerelease: ${{ inputs.variant == 'int8' }}
+          files: |
+            dist/*.litertlm
+            dist/SHA256SUMS.txt
+            dist/conversion_report.json
+            dist/vision_result.json
+            dist/smoke_test.json
+          body: |
+            Converted from [`${{ inputs.model_id }}`](https://huggingface.co/${{ inputs.model_id }})
+            with `conversion/convert.py` in this repository.
+
+            | Setting | Value |
+            | --- | --- |
+            | Variant | `${{ inputs.variant }}` |
+            | Static vision grid | `${{ inputs.image_size }}` × `${{ inputs.image_size }}` |
+            | Image tokens | ${{ inputs.image_size }} / 14 squared / 4 |
+            | KV cache | `${{ inputs.cache }}` |
+            | Revision | `${{ inputs.revision || 'default branch' }}` |
+
+            The bundle is a LiteRT-LM `fast_vlm` file: vision encoder, vision
+            adapter, single-token embedder and prefill/decode, plus the
+            SentencePiece tokenizer with the added tokens restored at their exact
+            ids. Load it in Cycloptics through **Models › Recognizer bundle
+            (LiteRT-LM)**, or run it directly:
+
+            ```bash
+            litert-lm run <file>.litertlm --attachment page.png --prompt "OCR:"
+            ```
+
+            `vision_result.json` carries the export parity numbers and
+            `smoke_test.json` the runtime replies on the synthetic test pages.
+            Weights are Apache-2.0, as is the upstream model.
+
+            **fp16 runs on the GPU, int8 on the CPU.** The int8 variant is marked
+            as a pre-release: upstream reports that low-bit quantization of this
+            0.36B decoder can corrupt transcription, so it is gated on the
+            runtime smoke test but has no teacher-forced parity check.

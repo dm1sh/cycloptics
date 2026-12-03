@@ -24,3 +24,6 @@ keystore.properties
 # Python
 __pycache__/
 *.pyc
+
+# Conversion scratch: model weights and venvs live here, never committed
+.cache/

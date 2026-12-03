@@ -58,7 +58,7 @@ the screen cannot drift from what was linked in.
 
 ## The ONNX Runtime question
 
-PP-DocLayoutV3 ships an official ONNX export and ONNX Runtime is the only engine
+PP-DocLayoutV3 and V4 ship official ONNX exports and ONNX Runtime is the only engine
 documented to execute that graph. ncnn, MNN and TFLite conversions of V3's mask +
 global-pointer ordering heads do not exist in a working form.
 

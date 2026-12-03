@@ -80,6 +80,19 @@ jobs:
             app/src/main/java/org/cycloptics/app/markdown/InlineMath.kt \
             tests/layout_selection_check.kt -include-runtime -d /tmp/layout.jar
           java -jar /tmp/layout.jar
+          # PP-DocLayoutV4 decode and preprocessing, against fixtures generated
+          # from the official ONNX export by conversion/layout_reference.py.
+          # The order decode and the resampler both change what the user gets,
+          # and neither is observable from a smoke test that only counts boxes.
+          "$KC" \
+            app/src/main/java/org/cycloptics/app/engine/LayoutSelection.kt \
+            app/src/main/java/org/cycloptics/app/engine/LayoutV4Decode.kt \
+            tests/layout_v4_check.kt -include-runtime -d /tmp/v4.jar
+          java -jar /tmp/v4.jar tests/fixtures/layout_v4
+          "$KC" \
+            app/src/main/java/org/cycloptics/app/engine/LayoutPreprocess.kt \
+            tests/layout_preprocess_check.kt -include-runtime -d /tmp/pp.jar
+          java -jar /tmp/pp.jar tests/fixtures/layout_preprocess
 
   # ------------------------------------------------------------------ #
   # Decide what to build. The two variants are mutually exclusive:

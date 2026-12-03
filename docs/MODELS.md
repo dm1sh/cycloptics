@@ -9,50 +9,95 @@ All weights are Apache-2.0.
 You need **the layout model** plus **one recognizer**. There are two recognizer
 formats; pick one, not both.
 
-## Quick links — the tested combination
+## Quick links — the current combination
 
-These two files are verified to load and run together on a real device. Download
-them, then pick each one in **Models**. The same links are buttons in the app.
+Download these, then pick each one in **Models**. The same links are buttons in
+the app.
+
+What has actually been verified, so you know what you are getting:
+
+- **PP-DocLayoutV4** is checked against PaddleX's own post-process on real ONNX
+  outputs — 736 decode assertions and an end-to-end run of the shipped Kotlin
+  analyzer through ONNX Runtime, matching the reference exactly on every test
+  page. Preprocessing matches Pillow's bicubic to 5e-10.
+- **PaddleOCR-VL-1.6 + LiteRT-LM** is the combination verified on a real device.
+- **PaddleOCR-VL-1.8** uses byte-identical modeling code to 1.6, and the
+  conversion pipeline is validated end to end on a small fixture with the real
+  remote code and tokenizer, including `litert-lm run` on images. A full 1.8
+  conversion needs an 8 GB runner and is produced by the **Convert model**
+  workflow; check that release's `smoke_test.json` for its measured results.
 
 | Slot | File | Size | Download page |
 | --- | --- | --- | --- |
-| Layout model | `inference.onnx` | 130 MB | [PP-DocLayoutV3_onnx](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/blob/main/inference.onnx) |
-| Recognizer bundle (LiteRT-LM), fp16 | `PaddleOCR-VL-1.6.litertlm` | 1.39 GB | [litert-community/PaddleOCR-VL-1.6](https://huggingface.co/litert-community/PaddleOCR-VL-1.6/blob/main/PaddleOCR-VL-1.6.litertlm) |
+| Layout model | `inference.onnx` | 137 MB | [PP-DocLayoutV4_onnx](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/blob/main/inference.onnx) |
+| Recognizer bundle (LiteRT-LM), fp16 | `PaddleOCR-VL-1.8.litertlm` | 1.39 GB | [this repo's releases](https://github.com/dm1sh/cycloptics/releases/tag/model-paddleocr-vl-1.8) |
 
-Total download ≈ **1.52 GB**. A `.litertlm` bundle carries the decoder, the vision
+Total download ≈ **1.53 GB**. A `.litertlm` bundle carries the decoder, the vision
 tower and the tokenizer in one file, so there is no separate mmproj to get wrong.
 
 Direct download links (what the app's **Copy link** button puts on the clipboard):
 
 ```
-https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/resolve/main/inference.onnx?download=true
-https://huggingface.co/litert-community/PaddleOCR-VL-1.6/resolve/main/PaddleOCR-VL-1.6.litertlm?download=true
+https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/main/inference.onnx?download=true
+https://github.com/dm1sh/cycloptics/releases/download/model-paddleocr-vl-1.8/PaddleOCR-VL-1.8.litertlm
 ```
 
-## 1. Layout model — PP-DocLayoutV3
+The 1.8 bundle is produced by this project's own **Convert model** workflow from
+`PaddlePaddle/PaddleOCR-VL-1.8`; see [conversion/README.md](../conversion/README.md).
+Until that workflow has been run for a given revision, the upstream 1.6 bundles
+below are the ones to use — they load through exactly the same path.
 
-Repository: `PaddlePaddle/PP-DocLayoutV3_onnx`
-File: `inference.onnx` — **130 MB**
+## 1. Layout model — PP-DocLayoutV4 (or V3)
+
+Repository: `PaddlePaddle/PP-DocLayoutV4_onnx`
+File: `inference.onnx` — **137 MB** (136,864,450 bytes)
 
 ```
-https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/resolve/main/inference.onnx
+https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/main/inference.onnx
 ```
 
-Rename it to something recognisable, e.g. `pp-doclayoutv3.onnx`. The app reads the
-graph's own input/output signature, so an INT8 variant produced by
-`scripts/quantize_layout.py` works too.
+V4 is the layout stage of PaddleOCR-VL-1.8. It keeps V3's 25 classes and its
+800×800 input, but predicts a **quad** per element and derives the reading order
+from two relation matrices instead of emitting an order column. On OmniDocBench
+the 1.6 → 1.8 pairing moves 96.33 → 97.44 overall and cuts the reading-order edit
+distance from 0.1345 to 0.0635.
+
+**Both generations work.** The analyzer detects which one it has from the output
+shapes on the first run, so the file name does not matter and a renamed download
+is fine. An INT8 variant from `scripts/quantize_layout.py` also works.
+
+V3 remains available at `PaddlePaddle/PP-DocLayoutV3_onnx` (130 MB) and is still
+fully supported.
 
 This file is needed for **both** recognizer formats. It runs on ONNX Runtime, on
 the CPU, with NNAPI optional in Settings.
 
 ## 2. Recognizer, preferred — LiteRT-LM bundle
 
-Repository: `litert-community/PaddleOCR-VL-1.6`
+**1.8**, converted by this repository (tag `model-paddleocr-vl-1.8`):
 
 | File | Size | Backend | When to pick it |
 | --- | --- | --- | --- |
-| `PaddleOCR-VL-1.6.litertlm` | 1.39 GB | **GPU** | **recommended** — best quality, and the tested path |
-| `PaddleOCR-VL-1.6_decoder_int8.litertlm` | 1.04 GB | CPU | smaller download and less RAM |
+| `PaddleOCR-VL-1.8.litertlm` | 1.39 GB | **GPU** | **recommended** — fp16 decoder, the proven recipe |
+| `PaddleOCR-VL-1.8_decoder_int8.litertlm` | 1.04 GB | CPU | experimental; published as a pre-release |
+
+```
+https://github.com/dm1sh/cycloptics/releases/download/model-paddleocr-vl-1.8/PaddleOCR-VL-1.8.litertlm
+https://github.com/dm1sh/cycloptics/releases/download/model-paddleocr-vl-1.8/PaddleOCR-VL-1.8_decoder_int8.litertlm
+```
+
+The int8 decoder is marked experimental for a reason: upstream reports that
+low-bit quantization of this 0.36B decoder can corrupt transcription even though
+the file loads, and that int8 weights with float compute deadlock the runtime.
+The conversion workflow gates int8 on a runtime smoke test rather than on the
+file existing, but it has no teacher-forced parity check.
+
+**1.6**, the upstream build, still works and needs no conversion:
+
+| File | Size | Backend |
+| --- | --- | --- |
+| `PaddleOCR-VL-1.6.litertlm` | 1.39 GB | **GPU** |
+| `PaddleOCR-VL-1.6_decoder_int8.litertlm` | 1.04 GB | CPU |
 
 ```
 https://huggingface.co/litert-community/PaddleOCR-VL-1.6/resolve/main/PaddleOCR-VL-1.6.litertlm?download=true
@@ -98,7 +143,7 @@ Three files are needed: the layout model above, plus a decoder and a vision towe
 
 ### Decoder
 
-Repository: `moonbox-dev/PaddleOCR-VL-1.6-GGUF`
+Repository: `prithivMLmods/PaddleOCR-VL-1.8-GGUF`
 
 | File | Size | When to pick it |
 | --- | --- | --- |
@@ -108,10 +153,10 @@ Repository: `moonbox-dev/PaddleOCR-VL-1.6-GGUF`
 | `paddleocr-vl-1-6-Q8_0.gguf` | 498 MB | reference / debugging |
 
 ```
-https://huggingface.co/moonbox-dev/PaddleOCR-VL-1.6-GGUF/resolve/main/paddleocr-vl-1-6-Q4_K_M.gguf?download=true
+https://huggingface.co/prithivMLmods/PaddleOCR-VL-1.8-GGUF/resolve/main/PaddleOCR-VL-1.8.Q4_K_M.gguf?download=true
 ```
 
-The official `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` repo also works, but it only
+The official `PaddlePaddle/PaddleOCR-VL-1.8-GGUF` repo also works, but it only
 publishes BF16 (936 MB), which is three times larger for no practical gain on a
 phone.
 
@@ -121,12 +166,12 @@ phone.
 
 | File | Size | Source |
 | --- | --- | --- |
-| `PaddleOCR-VL-1.6-GGUF-mmproj.gguf` | 882 MB | `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` — **recommended** |
-| `mmproj-paddleocr-vl-1-6-F16.gguf` | 880 MB | `moonbox-dev/PaddleOCR-VL-1.6-GGUF` — equivalent |
+| `PaddleOCR-VL-1.8-GGUF-mmproj.gguf` | 882 MB | `PaddlePaddle/PaddleOCR-VL-1.8-GGUF` — **recommended** |
+| `PaddleOCR-VL-1.6-GGUF-mmproj.gguf` | 882 MB | `PaddlePaddle/PaddleOCR-VL-1.6-GGUF` — for a 1.6 decoder |
 | Q8_0 mmproj | ≈470 MB | not published; build it yourself, see below |
 
 ```
-https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF/resolve/main/PaddleOCR-VL-1.6-GGUF-mmproj.gguf?download=true
+https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/main/PaddleOCR-VL-1.8-GGUF-mmproj.gguf?download=true
 ```
 
 Neither repo publishes a quantized tower, so out of the box this is the one file
@@ -209,7 +254,7 @@ decoder slot. The app reads the GGUF header and tells the two apart.
 picked an HTML error page. Check the file size against the tables above.
 
 **"Could not load the vision tower"** — the mmproj and decoder must come from the
-same model version. Mixing a 1.5 tower with a 1.6 decoder is not supported.
+same model version. Mixing a 1.6 tower with a 1.8 decoder is not supported.
 
 **"system error number 13" / EACCES** — the `/proc/self/fd` bug described above,
 fixed by staging working copies. If you still see it, clear the prepared copies

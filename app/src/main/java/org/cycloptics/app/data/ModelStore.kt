@@ -16,10 +16,10 @@ import org.json.JSONObject
 import java.io.IOException
 
 enum class ModelSlot(val title: String, val fileNameHint: String) {
-    LAYOUT("Layout model", "PP-DocLayoutV3 · inference.onnx"),
-    VLM_TEXT("Recognizer decoder", "PaddleOCR-VL-1.6 · Q4_K_M.gguf"),
-    VLM_MMPROJ("Recognizer vision tower", "PaddleOCR-VL-1.6 · mmproj-F16.gguf"),
-    LITERTLM("Recognizer bundle (LiteRT-LM)", "PaddleOCR-VL-1.6 · .litertlm"),
+    LAYOUT("Layout model", "PP-DocLayoutV4 · pp-doclayoutv4.onnx"),
+    VLM_TEXT("Recognizer decoder", "PaddleOCR-VL-1.8 · Q4_K_M.gguf"),
+    VLM_MMPROJ("Recognizer vision tower", "PaddleOCR-VL-1.8 · mmproj-F16.gguf"),
+    LITERTLM("Recognizer bundle (LiteRT-LM)", "PaddleOCR-VL-1.8 · .litertlm"),
 }
 
 data class ModelEntry(
@@ -134,7 +134,10 @@ class ModelStore(private val context: Context) {
         var detail = ""
         var warning: String? = null
         if (slot == ModelSlot.LAYOUT) {
-            detail = "ONNX · PP-DocLayoutV3"
+            // V3 and V4 are both accepted; the analyzer detects the generation
+            // from the output shapes on the first run, because the file name is
+            // not a reliable signal once a user has renamed a download.
+            detail = "ONNX · PP-DocLayout V3/V4"
             if (!name.endsWith(".onnx", true)) {
                 warning = "This file does not end in .onnx. The layout model must be the ONNX export."
             }

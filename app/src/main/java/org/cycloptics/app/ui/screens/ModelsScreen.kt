@@ -54,27 +54,57 @@ private data class ModelSource(
     val repo: String,
     val file: String,
     val approx: String,
+    /** Set for files this repository publishes itself, on GitHub Releases. */
+    val releaseTag: String? = null,
 ) {
-    val pageUrl: String get() = "https://huggingface.co/$repo/blob/main/$file"
-    val directUrl: String get() = "https://huggingface.co/$repo/resolve/main/$file?download=true"
+    val pageUrl: String
+        get() = if (releaseTag != null) {
+            "https://github.com/dm1sh/cycloptics/releases/tag/$releaseTag"
+        } else {
+            "https://huggingface.co/$repo/blob/main/$file"
+        }
+    val directUrl: String
+        get() = if (releaseTag != null) {
+            "https://github.com/dm1sh/cycloptics/releases/download/$releaseTag/$file"
+        } else {
+            "https://huggingface.co/$repo/resolve/main/$file?download=true"
+        }
 }
 
-private val SOURCE_LAYOUT = ModelSource(
+// V4 is the layout stage of PaddleOCR-VL-1.8: same 25 classes, but a quad head
+// and a decoded reading order instead of V3's order column. The analyzer accepts
+// either file and detects the generation from the output shapes.
+private val SOURCE_LAYOUT_V4 = ModelSource(
+    "PaddlePaddle/PP-DocLayoutV4_onnx", "inference.onnx", "137 MB",
+)
+private val SOURCE_LAYOUT_V3 = ModelSource(
     "PaddlePaddle/PP-DocLayoutV3_onnx", "inference.onnx", "130 MB",
 )
 private val SOURCE_TEXT = ModelSource(
-    "moonbox-dev/PaddleOCR-VL-1.6-GGUF", "paddleocr-vl-1-6-Q4_K_M.gguf", "300 MB",
+    "prithivMLmods/PaddleOCR-VL-1.8-GGUF", "PaddleOCR-VL-1.8.Q4_K_M.gguf", "300 MB",
 )
 private val SOURCE_MMPROJ = ModelSource(
-    "PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf", "882 MB",
+    "PaddlePaddle/PaddleOCR-VL-1.8-GGUF", "PaddleOCR-VL-1.8-GGUF-mmproj.gguf", "882 MB",
 )
 
-// One bundle carries decoder + vision tower + tokenizer, so either of these
-// replaces the GGUF pair. Both go in the same slot.
-private val SOURCE_LM_FP16 = ModelSource(
+// Converted by .github/workflows/convert-model.yml in this repository and
+// published on its own release, so the tag is "model-" rather than "v" and does
+// not trigger an APK build.
+private val SOURCE_LM_18_FP16 = ModelSource(
+    "dm1sh/cycloptics", "PaddleOCR-VL-1.8.litertlm", "1.39 GB",
+    releaseTag = "model-paddleocr-vl-1.8",
+)
+private val SOURCE_LM_18_INT8 = ModelSource(
+    "dm1sh/cycloptics", "PaddleOCR-VL-1.8_decoder_int8.litertlm", "1.04 GB",
+    releaseTag = "model-paddleocr-vl-1.8",
+)
+
+// The upstream 1.6 bundles still work and are a useful fallback while a 1.8
+// conversion has not been run yet.
+private val SOURCE_LM_16_FP16 = ModelSource(
     "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6.litertlm", "1.39 GB",
 )
-private val SOURCE_LM_INT8 = ModelSource(
+private val SOURCE_LM_16_INT8 = ModelSource(
     "litert-community/PaddleOCR-VL-1.6", "PaddleOCR-VL-1.6_decoder_int8.litertlm", "1.04 GB",
 )
 
@@ -128,7 +158,10 @@ fun ModelsScreen(
                 slot = ModelSlot.LAYOUT,
                 entry = models.layout,
                 hint = "Layout detection · ONNX",
-                sources = listOf(NamedSource("ONNX export", SOURCE_LAYOUT)),
+                sources = listOf(
+                    NamedSource("V4 · recommended", SOURCE_LAYOUT_V4),
+                    NamedSource("V3 · also supported", SOURCE_LAYOUT_V3),
+                ),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
                 onPick = { onPick(ModelSlot.LAYOUT) },
@@ -150,15 +183,19 @@ fun ModelsScreen(
                 title = "LiteRT-LM",
                 active = models.usesLiteRtLm,
                 subtitle = "One .litertlm bundle holds the decoder, vision tower and tokenizer. " +
-                    "Recommended: it is the engine that completes a page reliably.",
+                    "Recommended: it is the engine that completes a page reliably. The 1.8 " +
+                    "bundles are converted by this project's own workflow and published on " +
+                    "its releases; the 1.6 pair is the upstream build.",
             )
             ModelSlotCard(
                 slot = ModelSlot.LITERTLM,
                 entry = models.litertlm,
                 hint = "Either bundle · CPU or GPU is decided by the file itself",
                 sources = listOf(
-                    NamedSource("fp16 · runs on GPU · recommended", SOURCE_LM_FP16),
-                    NamedSource("int8 · runs on CPU · smaller download", SOURCE_LM_INT8),
+                    NamedSource("1.8 fp16 · GPU · recommended", SOURCE_LM_18_FP16),
+                    NamedSource("1.8 int8 · CPU · experimental", SOURCE_LM_18_INT8),
+                    NamedSource("1.6 fp16 · GPU · upstream", SOURCE_LM_16_FP16),
+                    NamedSource("1.6 int8 · CPU · upstream", SOURCE_LM_16_INT8),
                 ),
                 onCopy = { clipboard.setText(AnnotatedString(it)) },
                 onOpen = { url -> openUrl(context, url) },
@@ -198,7 +235,7 @@ fun ModelsScreen(
             ProfileRow("Better", "Q5_K_M + mmproj F16", "≈ 1.35 GB total · 6 GB RAM")
             ProfileRow("Best", "Q6_K or Q8_0 + mmproj F16", "≈ 1.40–1.51 GB total · 8 GB RAM")
             Text(
-                "Totals include the 130 MB layout model. The vision tower is only published " +
+                "Totals include the 137 MB layout model. The vision tower is only published " +
                     "at F16, so it cannot be shrunk — and it should not be: it reads raw pixels, " +
                     "and it is what small text, formulas and CJK depend on. The decoder tolerates " +
                     "4-bit far better than the vision tower does, so save space there.",

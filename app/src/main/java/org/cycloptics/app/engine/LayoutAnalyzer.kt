@@ -19,19 +19,41 @@ data class LayoutRegion(
     val score: Float,
     val box: RectF,
     val order: Int,
+    /** The predicted corners, when the model emits them (V4). Null for V3. */
+    val quad: LayoutQuad? = null,
 )
 
 class LayoutException(message: String) : RuntimeException(message)
 
+/** Which PP-DocLayout generation a loaded graph turned out to be. */
+enum class LayoutModelKind { V3, V4 }
+
 /**
- * PP-DocLayoutV3 through ONNX Runtime.
+ * PP-DocLayoutV3 and V4 through ONNX Runtime.
  *
- * Contract recovered from the official `inference.yml` and cross-checked against
- * two independent implementations:
- *  - resize to 800x800, keep_ratio = false (plain stretch)
- *  - RGB, scale 1/255, no mean subtraction, HWC -> CHW
- *  - inputs  image[1,3,800,800], im_shape[1,2], scale_factor[1,2]
- *  - output  [N,7] = class, score, x1, y1, x2, y2, reading_order (source coords)
+ * Both take `image[1,3,800,800]`, `im_shape[1,2]` and `scale_factor[1,2]`, and
+ * both return boxes already in source-image pixels. The outputs differ:
+ *
+ * ```
+ * V3  [N,7]   class, score, x1, y1, x2, y2, order
+ * V4  [N,10]  class, score, and four corners (a quad, not a rectangle)
+ *     [1,N]     query index, with duplicates
+ *     [1,N,N]   relative-order logits
+ *     [1,N,N]   reading-order logits
+ *     [1,5]     page deformation: roll, confidence, shear, keystone x/y
+ * ```
+ *
+ * V4 has no order column at all. Its reading order comes out of the two
+ * relation matrices, decoded in [LayoutV4Decode]; treating the quad columns as
+ * a rectangle and looking for a seventh column would silently produce nonsense.
+ *
+ * The generation is detected from the output shapes on the first run, so either
+ * file can be picked without telling the app which one it is.
+ *
+ * Preprocessing follows the official `inference.yml` (`interp: 2` = bicubic,
+ * `keep_ratio: false`, scale 1/255, no mean subtraction). [LayoutPreprocess]
+ * implements Pillow's bicubic rather than using `Bitmap.createScaledBitmap`:
+ * bilinear input changes the decoded regions on most pages.
  */
 class LayoutAnalyzer private constructor(
     private val env: OrtEnvironment,
@@ -40,25 +62,22 @@ class LayoutAnalyzer private constructor(
 
     private val inputNames: Set<String> = session.inputNames
 
+    /** Detected on the first successful run; exposed for diagnostics. */
+    var kind: LayoutModelKind = LayoutModelKind.V3
+        private set
+
+    /** Statistics from the last V4 decode, for the diagnostics screen. */
+    var lastStats: LayoutV4Stats? = null
+        private set
+
     fun analyze(source: Bitmap, threshold: Float): List<LayoutRegion> {
         val w = source.width
         val h = source.height
         if (w <= 0 || h <= 0) return emptyList()
 
-        val scaled = Bitmap.createScaledBitmap(source, INPUT, INPUT, true)
-        val pixels = IntArray(INPUT * INPUT)
-        scaled.getPixels(pixels, 0, INPUT, 0, 0, INPUT, INPUT)
-        if (scaled !== source) scaled.recycle()
-
-        val plane = INPUT * INPUT
-        val chw = FloatBuffer.allocate(3 * plane)
-        for (i in 0 until plane) {
-            val p = pixels[i]
-            chw.put(i, ((p shr 16) and 0xff) / 255f)
-            chw.put(plane + i, ((p shr 8) and 0xff) / 255f)
-            chw.put(2 * plane + i, (p and 0xff) / 255f)
-        }
-        chw.rewind()
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        val chw = FloatBuffer.wrap(LayoutPreprocess.chw(pixels, w, h, INPUT))
 
         val tensors = ArrayList<OnnxTensor>(3)
         try {
@@ -68,6 +87,9 @@ class LayoutAnalyzer private constructor(
             feeds[nameFor("image", 0)] = image
 
             if (inputNames.contains("im_shape") || inputNames.size > 1) {
+                // im_shape is the *resized* shape. Passing the original page size
+                // shifts every box, because the graph divides by scale_factor a
+                // second time.
                 val t = OnnxTensor.createTensor(
                     env, FloatBuffer.wrap(floatArrayOf(INPUT.toFloat(), INPUT.toFloat())),
                     longArrayOf(1, 2),
@@ -76,8 +98,7 @@ class LayoutAnalyzer private constructor(
                 feeds[nameFor("im_shape", 1)] = t
             }
             val sf = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.wrap(floatArrayOf(INPUT.toFloat() / h, INPUT.toFloat() / w)),
+                env, FloatBuffer.wrap(floatArrayOf(INPUT.toFloat() / h, INPUT.toFloat() / w)),
                 longArrayOf(1, 2),
             )
             tensors += sf
@@ -85,9 +106,18 @@ class LayoutAnalyzer private constructor(
 
             session.run(feeds).use { result ->
                 val boxes = findBoxOutput(result)
-                    ?: throw LayoutException("The layout model produced no [N,7] box output. " +
-                        "Is this really PP-DocLayoutV3?")
-                return postProcess(boxes, threshold, w, h)
+                    ?: throw LayoutException(
+                        "The layout model produced no box output. " +
+                            "Expected PP-DocLayoutV3 ([N,7]) or V4 ([N,10]).",
+                    )
+                return if (boxes.cols == LayoutV4Decode.COLS) {
+                    kind = LayoutModelKind.V4
+                    analyzeV4(result, boxes, threshold, w, h)
+                } else {
+                    kind = LayoutModelKind.V3
+                    lastStats = null
+                    postProcessV3(boxes.data, boxes.cols, threshold, w, h)
+                }
             }
         } catch (e: LayoutException) {
             throw e
@@ -98,39 +128,101 @@ class LayoutAnalyzer private constructor(
         }
     }
 
+    private class BoxOutput(val data: FloatArray, val cols: Int)
+
     private fun nameFor(preferred: String, positional: Int): String {
         if (inputNames.contains(preferred)) return preferred
         return inputNames.elementAtOrElse(positional) { preferred }
     }
 
     /** Locate the detection output by shape rather than by index. */
-    private fun findBoxOutput(result: OrtSession.Result): FloatArray? {
+    private fun findBoxOutput(result: OrtSession.Result): BoxOutput? {
         for (i in 0 until result.size()) {
-            val value = result.get(i)
-            val tensor = value as? OnnxTensor ?: continue
-            // PP-DocLayoutV3 also emits int32 class ids and [N,200,200] masks.
-            // Asking one of those for a float buffer throws, so check the type
-            // before the shape.
+            val tensor = result.get(i) as? OnnxTensor ?: continue
+            // The V3 export also emits int32 class ids and [N,200,200] masks,
+            // and V4 emits int64 query ids and the relation matrices. Asking one
+            // of those for a float buffer throws, so check the type first.
             if (tensor.info.type != OnnxJavaType.FLOAT) continue
             val shape = tensor.info.shape
-            if (shape.isEmpty()) continue
-            val cols = shape.last()
-            if (cols != 7L && cols != 8L) continue
+            if (shape.size != 2) continue
+            val cols = shape.last().toInt()
+            if (cols != 7 && cols != 8 && cols != LayoutV4Decode.COLS) continue
             val buf = tensor.floatBuffer ?: continue
             val arr = FloatArray(buf.remaining())
             buf.get(arr)
-            return arr
+            return BoxOutput(arr, cols)
         }
         return null
     }
 
-    private fun postProcess(
+    /**
+     * Look an output up by name, falling back to its position. `Result` has no
+     * `containsKey`; it is an `Iterable<Map.Entry<String, OnnxValue>>`, so the
+     * name lookup goes through the iterator rather than `get(String)`, which
+     * returns an Optional and throws once the result is closed.
+     */
+    private fun output(result: OrtSession.Result, name: String, index: Int): OnnxTensor? {
+        for (entry in result) if (entry.key == name) return entry.value as? OnnxTensor
+        return runCatching { result.get(index) as? OnnxTensor }.getOrNull()
+    }
+
+    /** Read a named-or-positional output as a flat float array. */
+    private fun floatOutput(result: OrtSession.Result, name: String, index: Int): FloatArray? {
+        val tensor = output(result, name, index) ?: return null
+        if (tensor.info.type != OnnxJavaType.FLOAT) return null
+        val buf = tensor.floatBuffer ?: return null
+        return FloatArray(buf.remaining()).also { buf.get(it) }
+    }
+
+    private fun analyzeV4(
+        result: OrtSession.Result,
+        boxes: BoxOutput,
+        threshold: Float,
+        w: Int,
+        h: Int,
+    ): List<LayoutRegion> {
+        val n = boxes.data.size / boxes.cols
+        // Output order in the export: 0 boxes, 1 rows-per-page, 2 query index,
+        // 3 relative logits, 4 reading-order logits, 5 deformation.
+        val qi = readQueryIndex(result, n)
+        val rel = floatOutput(result, "fetch_name_3", 3) ?: FloatArray(0)
+        val roor = floatOutput(result, "fetch_name_4", 4) ?: FloatArray(0)
+        val (regions, stats) = LayoutV4Decode.decode(
+            boxes.data, qi, rel, roor, w, h, threshold,
+        )
+        lastStats = stats
+        return regions.map {
+            LayoutRegion(
+                it.label, it.labelIndex, it.score,
+                RectF(it.box.left, it.box.top, it.box.right, it.box.bottom),
+                it.order, it.quad,
+            )
+        }
+    }
+
+    /** The query index is int64; some exports emit int32. Accept either. */
+    private fun readQueryIndex(result: OrtSession.Result, n: Int): IntArray {
+        val value = output(result, "fetch_name_2", 2) ?: return IntArray(0)
+        return when (value.info.type) {
+            OnnxJavaType.INT64 -> {
+                val buf = value.longBuffer ?: return IntArray(0)
+                IntArray(buf.remaining()) { buf.get().toInt() }
+            }
+            OnnxJavaType.INT32 -> {
+                val buf = value.intBuffer ?: return IntArray(0)
+                IntArray(buf.remaining()) { buf.get() }
+            }
+            else -> IntArray(0)
+        }.takeIf { it.size >= n } ?: IntArray(0)
+    }
+
+    private fun postProcessV3(
         data: FloatArray,
+        cols: Int,
         threshold: Float,
         imageW: Int,
         imageH: Int,
     ): List<LayoutRegion> {
-        val cols = if (data.size % 7 == 0) 7 else 8
         val rows = data.size / cols
         val kept = ArrayList<LayoutRegion>(rows)
         for (i in 0 until rows) {
@@ -146,7 +238,7 @@ class LayoutAnalyzer private constructor(
             kept += LayoutRegion(LABELS[idx], idx, score, RectF(x1, y1, x2, y2), data[o + 6].roundToInt())
         }
 
-        // The model emits its own reading order; that is the whole point of V3.
+        // V3 emits its own reading order; that is the whole point of V3.
         kept.sortBy { it.order }
         return crossClassNms(mergeContained(kept))
     }
@@ -201,14 +293,8 @@ class LayoutAnalyzer private constructor(
     companion object {
         const val INPUT = 800
 
-        /** The 25 PP-DocLayoutV3 classes, in model index order. */
-        val LABELS = listOf(
-            "abstract", "algorithm", "aside_text", "chart", "content",
-            "display_formula", "doc_title", "figure_title", "footer", "footer_image",
-            "footnote", "formula_number", "header", "header_image", "image",
-            "inline_formula", "number", "paragraph_title", "reference", "reference_content",
-            "seal", "table", "text", "vertical_text", "vision_footnote",
-        )
+        /** The 25 PP-DocLayout classes, in model index order. Same for V3 and V4. */
+        val LABELS = LayoutV4Decode.LABELS
 
         /**
          * @param modelPath a real filesystem path owned by the app. ORT opens it

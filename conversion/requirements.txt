@@ -1,0 +1,39 @@
+# Pinned conversion toolchain. These pins are not decorative -- each one below
+# was hit as a real failure while bringing this pipeline up, and the comment
+# says what breaks without it.
+#
+# Install torch from the CPU index FIRST, or pip pulls the CUDA wheels from PyPI
+# (cudnn 366 MB, cusparselt 170 MB, ...) and fills a small disk:
+#
+#   pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+#       -r conversion/requirements.txt
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+torch==2.13.0+cpu
+torchvision==0.28.0+cpu       # AutoImageProcessor refuses to load without it
+transformers==5.14.1
+
+litert-torch==0.9.4
+litert-converter==0.4.0
+ai-edge-litert==2.2.0
+ai-edge-quantizer==0.9.0
+litert-lm-builder==0.19.1
+litert-lm==0.19.1
+
+# jax 0.12.x emits StableHLO `vhlo.fma_v1`, which litert-converter 0.4.0 cannot
+# legalize down to its plugin version 1.19.0: the encoder export dies with
+# "failed to legalize operation 'vhlo.fma_v1'". 0.11.2 is the version the
+# upstream lock file pins, and the one that works.
+jax==0.11.2
+jaxlib==0.11.2
+xdsl==0.28.0
+
+einops==0.8.2                 # the remote modeling file imports it
+sentencepiece==0.2.3
+safetensors==0.8.0
+huggingface_hub==1.33.0
+numpy==2.5.5
+pillow==13.0.0
+jinja2==3.1.6
+protobuf==7.36.2

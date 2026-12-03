@@ -1,6 +1,6 @@
 Cycloptics turns photographs, PDFs and DjVu files into clean Markdown without sending a single byte off your phone.
 
-It runs the full PaddleOCR-VL 1.6 pipeline locally. PP-DocLayoutV3 first finds every region of the page and works out the reading order, then a compact 0.9B vision-language model reads each region into text, tables, LaTeX formulas or chart descriptions. The result is assembled in reading order, so columns, captions and footnotes land where they belong.
+It runs the full PaddleOCR-VL pipeline locally. PP-DocLayoutV4 first finds every region of the page and works out the reading order, then a compact 0.9B vision-language model reads each region into text, tables, LaTeX formulas or chart descriptions. The result is assembled in reading order, so columns, captions and footnotes land where they belong.
 
 <b>Three ways in</b>
 • Photos — pick one or many images through the system photo picker

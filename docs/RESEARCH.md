@@ -17,9 +17,23 @@ The upstream pipeline crops each layout region and sends it to the VLM with a ta
 `Spotting:`). Feeding a whole page to the VLM instead is *not* equivalent and measurably worse —
 the layout stage is what makes a 0.9B model competitive with 200B+ general VLMs.
 
-Version 1.6 keeps PP-DocLayoutV3 **unchanged** from 1.5 and only upgrades the VLM weights, so a
-1.5 deployment is a drop-in weight swap. Reported OmniDocBench v1.6 overall: 96.33 (v1.5: 94.93,
+Version 1.6 kept PP-DocLayoutV3 **unchanged** from 1.5 and only upgraded the VLM weights, so a
+1.5 deployment was a drop-in weight swap. Reported OmniDocBench v1.6 overall: 96.33 (v1.5: 94.93,
 v1: 94.18).
+
+**1.8 changes both stages.** The VLM's modeling code is byte-identical to 1.6 — same hidden sizes,
+same layer counts, same vocabulary — so the conversion recipe carries over unchanged; only the
+weights differ. The layout stage is new: **PP-DocLayoutV4** drops the mask branch, predicts a
+**quad** per element, and replaces the single ordering head with dual relations (a successor matrix
+and an antisymmetric relative-precedence matrix) that are decoded into a global reading order.
+Reported OmniDocBench 97.44, wild-page 91.18 (1.6: 84.83), reading-order edit distance 0.0635
+(1.6: 0.1345).
+
+The practical consequence for this port: V4's `[N,10]` output has **no order column**. Reading the
+seventh value as an order, the way V3 allows, silently produces nonsense. The order must be decoded
+from the two `[N,N]` matrices, and the query-index vector that maps rows to matrix rows contains
+**duplicates**, so it is not a permutation. `LayoutV4Decode` implements that decode and is checked
+against PaddleX's own post-process; see [conversion/README.md](../conversion/README.md).
 
 **Consequence for us:** we must ship *two* runtimes, or one runtime that can execute both graphs.
 No single Android-friendly engine does both today.
