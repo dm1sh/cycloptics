@@ -21,11 +21,13 @@ What has actually been verified, so you know what you are getting:
   analyzer through ONNX Runtime, matching the reference exactly on every test
   page. Preprocessing matches Pillow's bicubic to 5e-10.
 - **PaddleOCR-VL-1.6 + LiteRT-LM** is the combination verified on a real device.
-- **PaddleOCR-VL-1.8** uses byte-identical modeling code to 1.6, and the
-  conversion pipeline is validated end to end on a small fixture with the real
-  remote code and tokenizer, including `litert-lm run` on images. A full 1.8
-  conversion needs an 8 GB runner and is produced by the **Convert model**
-  workflow; check that release's `smoke_test.json` for its measured results.
+- **PaddleOCR-VL-1.8** has been converted and run. The published bundle
+  transcribes the reference paragraph verbatim — "Revenue increased by 18.4% to
+  $2,315 million in Q2 2026…" through to the contact line — returns OTSL table
+  tokens for `Table Recognition:` and LaTeX for `Formula Recognition:`. Vision
+  export correlation 0.99999999991 with zero Flex or custom ops. The measured
+  numbers ship with the release as `smoke_test.json` and `vision_result.json`.
+  It has not yet been run on a physical phone; the 1.6 bundle has.
 
 | Slot | File | Size | Download page |
 | --- | --- | --- | --- |
@@ -44,8 +46,8 @@ https://github.com/dm1sh/cycloptics/releases/download/model-paddleocr-vl-1.8/Pad
 
 The 1.8 bundle is produced by this project's own **Convert model** workflow from
 `PaddlePaddle/PaddleOCR-VL-1.8`; see [conversion/README.md](../conversion/README.md).
-Until that workflow has been run for a given revision, the upstream 1.6 bundles
-below are the ones to use — they load through exactly the same path.
+The 1.8 bundle is 1,390,158,016 bytes. The upstream 1.6 bundles below load
+through exactly the same path and remain a working alternative.
 
 ## 1. Layout model — PP-DocLayoutV4 (or V3)
 

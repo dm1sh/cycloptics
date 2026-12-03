@@ -162,6 +162,91 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Write release notes from the measured results
+        if: ${{ !inputs.selftest_only }}
+        env:
+          MODEL_ID: ${{ inputs.model_id }}
+          VARIANT: ${{ inputs.variant }}
+          IMAGE_SIZE: ${{ inputs.image_size }}
+          CACHE: ${{ inputs.cache }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          python - <<'PY'
+          import json, os
+          d = "dist"
+          smoke = json.load(open(os.path.join(d, "smoke_test.json")))
+          vis = json.load(open(os.path.join(d, "vision_result.json")))
+          rep = json.load(open(os.path.join(d, "conversion_report.json")))
+          lines = ["### Measured on this build", "",
+                   "`litert-lm run` on the synthetic test pages:", "",
+                   "| Image | Prompt | Time | Output |", "| --- | --- | --- | --- |"]
+          for r in smoke["runs"]:
+              # Backticks matter: the OTSL table output is full of <fcel>/<nl>
+              # tokens, which Markdown would otherwise eat as HTML tags.
+              preview = r["text"].replace("\n", " ").replace("|", "\\|")[:90]
+              preview = preview.replace("`", "'")
+              lines.append(f"| `{r['image']}` | `{r['prompt']}` | {r['seconds']} s | `{preview}`… |")
+          s = smoke["paragraph_score"]
+          lines += ["",
+                    f"Paragraph markers found: **{s['n_hits']}**, figures present: **{s['numbers']}**. "
+                    f"Runtime OK: **{smoke['runtime_ok']}**, content OK: **{smoke['content_ok']}**.", "",
+                    "Vision export parity:", "",
+                    f"- encoder eager correlation `{vis['enc_eager_corr']}`",
+                    f"- adapter eager correlation `{vis['adp_eager_corr']}`",
+                    f"- end-to-end correlation `{vis['end2end_corr']}` (maxdiff `{vis['end2end_maxdiff']}`)",
+                    f"- int8 end-to-end correlation `{vis['end2end_int8_corr']}`",
+                    f"- Flex ops `{vis['enc_ops']['flex']}`, custom ops `{vis['enc_ops']['custom']}`",
+                    "", f"Conversion took {rep['seconds']} s.", ""]
+          model = os.environ["MODEL_ID"]
+          variant = os.environ["VARIANT"]
+          image_size = os.environ["IMAGE_SIZE"]
+          cache = os.environ["CACHE"]
+          revision = os.environ["REVISION"] or "default branch"
+          n_tok = (int(image_size) // 14) ** 2 // 4
+          header = f"""Converted from [`{model}`](https://huggingface.co/{model}) with
+          `conversion/convert.py` in this repository. See
+          [conversion/README.md](https://github.com/dm1sh/cycloptics/blob/main/conversion/README.md)
+          for the recipe and its gates.
+
+          | Setting | Value |
+          | --- | --- |
+          | Variant | `{variant}` |
+          | Static vision grid | {image_size} x {image_size} |
+          | Image tokens | {n_tok} |
+          | KV cache | {cache} |
+          | Revision | {revision} |
+
+          The bundle is a LiteRT-LM `fast_vlm` file: vision encoder, vision adapter,
+          single-token embedder and prefill/decode, plus the SentencePiece tokenizer
+          with the 1019 added tokens restored at their exact ids. Load it in Cycloptics
+          through **Models > Recognizer bundle (LiteRT-LM)**, or run it directly:
+
+          ```bash
+          litert-lm run <file>.litertlm --attachment page.png --prompt "OCR:"
+          ```
+
+          **fp16 runs on the GPU, int8 on the CPU.** Prompts are task prefixes:
+          `OCR:`, `Table Recognition:`, `Formula Recognition:`, `Chart Recognition:`,
+          `Text Spotting:`. A generic prompt returns nothing.
+
+          """
+          # Dedent the triple-quoted block, which is indented for the YAML.
+          header = "\n".join(l[10:] if l.startswith(" " * 10) else l
+                              for l in header.split("\n"))
+          footer = ""
+          if variant == "int8":
+              footer = ("\n**Experimental.** Upstream reports that low-bit quantization of "
+                        "this 0.36B decoder can corrupt transcription even though the file "
+                        "loads, and that int8 weights with float compute deadlock the "
+                        "runtime. This build is gated on the runtime smoke test above but "
+                        "has no teacher-forced parity check, so it is a pre-release.\n")
+          body = header + "\n".join(lines) + footer
+          with open(os.path.join(d, "release_body.md"), "w") as f:
+              f.write(body)
+          print(body)
+          PY
+          cat dist/release_body.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Publish to GitHub Releases
         if: ${{ !inputs.selftest_only }}
         uses: softprops/action-gh-release@v2
@@ -176,33 +261,4 @@ jobs:
             dist/conversion_report.json
             dist/vision_result.json
             dist/smoke_test.json
-          body: |
-            Converted from [`${{ inputs.model_id }}`](https://huggingface.co/${{ inputs.model_id }})
-            with `conversion/convert.py` in this repository.
-
-            | Setting | Value |
-            | --- | --- |
-            | Variant | `${{ inputs.variant }}` |
-            | Static vision grid | `${{ inputs.image_size }}` × `${{ inputs.image_size }}` |
-            | Image tokens | ${{ inputs.image_size }} / 14 squared / 4 |
-            | KV cache | `${{ inputs.cache }}` |
-            | Revision | `${{ inputs.revision || 'default branch' }}` |
-
-            The bundle is a LiteRT-LM `fast_vlm` file: vision encoder, vision
-            adapter, single-token embedder and prefill/decode, plus the
-            SentencePiece tokenizer with the added tokens restored at their exact
-            ids. Load it in Cycloptics through **Models › Recognizer bundle
-            (LiteRT-LM)**, or run it directly:
-
-            ```bash
-            litert-lm run <file>.litertlm --attachment page.png --prompt "OCR:"
-            ```
-
-            `vision_result.json` carries the export parity numbers and
-            `smoke_test.json` the runtime replies on the synthetic test pages.
-            Weights are Apache-2.0, as is the upstream model.
-
-            **fp16 runs on the GPU, int8 on the CPU.** The int8 variant is marked
-            as a pre-release: upstream reports that low-bit quantization of this
-            0.36B decoder can corrupt transcription, so it is gated on the
-            runtime smoke test but has no teacher-forced parity check.
+          body_path: dist/release_body.md

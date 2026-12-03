@@ -91,8 +91,10 @@ Input is `[1,560,560,3]` in `[0,1]`; the graph does the `2x−1` itself.
 asserts the sum is non-zero.
 
 Gates: eager-vs-rewrite correlation, end-to-end correlation ≥ 0.999, and an op
-audit that rejects any Flex or custom op. Measured on the fixture: eager 1.0,
-end-to-end 0.99999999999, int8 0.99966, **zero Flex/custom ops**.
+audit that rejects any Flex or custom op. Measured on the real 1.8 conversion:
+encoder eager 1.0, adapter eager 0.9999999999999998, end-to-end 0.99999999991
+(maxdiff 2.8e-4), **zero Flex/custom ops**. The encoder is 1657 MB fp32 → 425 MB
+int8; the adapter 104 MB → 26 MB.
 
 **4. `build_bundle.py` — assemble.** Four sections plus metadata and tokenizer.
 The important part is `fixed_spm()`: the released `tokenizer.model` stops at
@@ -113,6 +115,19 @@ script tries the enum first and falls back.
 `litert-lm run` on the synthetic pages from `make_test_docs.py` and requires the
 paragraph page to come back with the words it was drawn with. fp16 must pass;
 int8 reports a warning and publishes as a pre-release.
+
+Measured on the published 1.8 fp16 bundle (4-core CI runner, CPU):
+
+| Image | Prompt | Time | Result |
+| --- | --- | --- | --- |
+| `para.png` | `OCR:` | 28.4 s | verbatim, all 4 markers and the figures |
+| `table.png` | `Table Recognition:` | 13.1 s | correct OTSL (`<fcel>` / `<nl>`) |
+| `formula.png` | `Formula Recognition:` | 11.3 s | `\[a2+b2=c2\]` |
+| `page.png` | `OCR:` | 19.1 s | whole page in reading order, inline LaTeX |
+
+The OTSL output is the real proof that `fixed_spm()` worked: those tokens live in
+the added-token range, so a bundle with the stock tokenizer could not emit them.
+The whole conversion takes about 4.5 minutes on that runner.
 
 The prompts are task prefixes — `OCR:`, `Table Recognition:`,
 `Formula Recognition:`, `Chart Recognition:`, `Text Spotting:`. A generic prompt
